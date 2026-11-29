@@ -915,38 +915,32 @@ public class RuntimeSplatLoader : MonoBehaviour
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read);
         using var gz = new GZipStream(fs, CompressionMode.Decompress);
-        using var ms = new MemoryStream();
-        gz.CopyTo(ms);
-        byte[] raw = ms.ToArray();
-
-        if (raw.Length < 16)
-            throw new Exception("SPZ file too small for header");
-
-        // Parse header (16 bytes)
-        uint magic = BitConverter.ToUInt32(raw, 0);
-        uint version = BitConverter.ToUInt32(raw, 4);
-        uint numPoints = BitConverter.ToUInt32(raw, 8);
-        uint shFracFlags = BitConverter.ToUInt32(raw, 12);
-
-        if (magic != 0x5053474E) // "NGSP"
-            throw new Exception($"Invalid SPZ magic: 0x{magic:X8}");
+        // Read and validate the header before allocating the payload.
+        var header = new byte[16];
+        ReadSpzExactly(gz, header, 0, header.Length);
+        uint magic = BitConverter.ToUInt32(header, 0);
+        uint version = BitConverter.ToUInt32(header, 4);
+        uint numPoints = BitConverter.ToUInt32(header, 8);
+        if (magic != 0x5053474E)
+            throw new InvalidDataException("Invalid SPZ magic");
         if (version < 2 || version > 3)
-            throw new Exception($"Unsupported SPZ version: {version}");
-        if (numPoints > 10_000_000)
-            throw new Exception($"SPZ numPoints too large: {numPoints}");
-
-        int shLevel = (int)(shFracFlags & 0xFF);
-        int fractBits = (int)((shFracFlags >> 8) & 0xFF);
+            throw new InvalidDataException($"Unsupported gzip SPZ version: {version}");
+        if (numPoints == 0 || numPoints > 10_000_000)
+            throw new InvalidDataException($"Invalid SPZ point count: {numPoints}");
+        int shLevel = header[12];
+        int fractBits = header[13];
+        if (shLevel > 3 || fractBits > 24 || (header[14] & ~1) != 0)
+            throw new InvalidDataException("Unsupported SPZ degree, fractional bits or flags");
         float fractScale = 1.0f / (1 << fractBits);
-
-        int[] shCoeffsTable = { 0, 3, 8, 15 };
-        int shCoeffs = (shLevel >= 0 && shLevel <= 3) ? shCoeffsTable[shLevel] : 0;
-
+        int shCoeffs = (shLevel + 1) * (shLevel + 1) - 1;
         int n = (int)numPoints;
-        // Validate data size: position(9) + alpha(1) + color(3) + scale(3) + rot(3) + sh(3*shCoeffs)
-        int expectedBytes = 16 + n * (9 + 1 + 3 + 3 + 3 + 3 * shCoeffs);
-        if (raw.Length < expectedBytes)
-            throw new Exception($"SPZ file truncated: {raw.Length} < {expectedBytes}");
+        int rotationBytes = version == 3 ? 4 : 3;
+        int expectedBytes = checked(16 + n * (16 + rotationBytes + 3 * shCoeffs));
+        byte[] raw = new byte[expectedBytes];
+        Buffer.BlockCopy(header, 0, raw, 0, 16);
+        ReadSpzExactly(gz, raw, 16, expectedBytes - 16);
+        if (gz.ReadByte() != -1)
+            throw new InvalidDataException("Unexpected trailing SPZ payload");
 
         // Structure-of-arrays layout after header
         int off = 16;
@@ -954,7 +948,7 @@ public class RuntimeSplatLoader : MonoBehaviour
         int alphaOff = off;         off += n * 1;
         int colorOff = off;         off += n * 3;
         int scaleOff = off;         off += n * 3;
-        int rotOff = off;           off += n * 3;
+        int rotOff = off;           off += n * rotationBytes;
         int shOff = off;
 
         var splats = new SplatData[n];
@@ -989,15 +983,32 @@ public class RuntimeSplatLoader : MonoBehaviour
             );
             s.scale = GaussianUtils.LinearScale(logScale);
 
-            // Rotation: 3 bytes (xyz), derive w
-            int rBase = rotOff + i * 3;
-            float3 rxyz = new float3(
-                raw[rBase]     / 127.5f - 1f,
-                raw[rBase + 1] / 127.5f - 1f,
-                raw[rBase + 2] / 127.5f - 1f
-            );
-            float rw = math.sqrt(math.max(0f, 1f - math.dot(rxyz, rxyz)));
-            float4 q = math.normalize(new float4(rxyz, rw));
+            int rBase = rotOff + i * rotationBytes;
+            float4 q;
+            if (version == 3)
+            {
+                uint packed = BitConverter.ToUInt32(raw, rBase);
+                int largest = (int)(packed >> 30);
+                q = new float4(0f);
+                float sum = 0f;
+                // SPZ stores sign + 9-bit magnitude, highest component first.
+                for (int c = 3; c >= 0; --c)
+                {
+                    if (c == largest) continue;
+                    float value = (packed & 511u) * (0.7071067811865475f / 511f);
+                    if ((packed & 512u) != 0) value = -value;
+                    q[c] = value;
+                    sum += value * value;
+                    packed >>= 10;
+                }
+                q[largest] = math.sqrt(math.max(0f, 1f - sum));
+                q = math.normalize(q);
+            }
+            else
+            {
+                float3 xyz = new float3(raw[rBase], raw[rBase + 1], raw[rBase + 2]) / 127.5f - 1f;
+                q = math.normalize(new float4(xyz, math.sqrt(math.max(0f, 1f - math.dot(xyz, xyz)))));
+            }
             q = GaussianUtils.MirrorRotationX(q);
             s.rot = GaussianUtils.PackSmallest3Rotation(q);
 
@@ -1019,6 +1030,17 @@ public class RuntimeSplatLoader : MonoBehaviour
         }
 
         return splats;
+    }
+
+    static void ReadSpzExactly(Stream stream, byte[] buffer, int offset, int count)
+    {
+        while (count > 0)
+        {
+            int read = stream.Read(buffer, offset, count);
+            if (read <= 0) throw new InvalidDataException("Truncated SPZ payload");
+            offset += read;
+            count -= read;
+        }
     }
 
     static int SignExtend24(int v)
