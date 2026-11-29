@@ -67,6 +67,8 @@ bool ASplatXRPawn::UpdateInteraction(float Dt) {
  FTransform Applied,Out; uint64 Id=0;
  if (!Mode || !Mode->TryGetPlacement(Applied,Id)) { Interaction.Reset(); ActiveRequestId=0; return false; }
  if (Id!=ActiveRequestId) { Interaction.Reset(); ActiveRequestId=Id; }
+ Interaction.PrecisionGain=GrabPrecisionGain;
+ Interaction.bAdaptiveRotation=bAdaptiveGrabRotation;
  if (Interaction.Update(Dt,bLocomotionBlocked,LeftController->IsTracked(),RightController->IsTracked(),
   LeftGrip,RightGrip,LeftController->GetComponentTransform(),RightController->GetComponentTransform(),Applied,Out)) {
   if (!Mode->ApplyPlacement(Out)) Interaction.Reset();
