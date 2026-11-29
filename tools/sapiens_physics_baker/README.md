@@ -36,6 +36,12 @@ Implemented:
 - explicit Pointmap camera calibration from predicted XYZ↔source-pixel geometry;
 - robust MHR→Sapiens camera-space Sim(3) alignment using confidence-weighted MHR70/Pointmap correspondences, with semantic downweighting for clothing and IRLS outlier rejection;
 - aligned MHR body envelope and joints exported in Sapiens camera space with alignment quality flags;
+- full-body low-LOD MHR physics proxy using official MHR joint hierarchy and skin weights;
+- helper/twist/facial micro-joint collapse to structural ancestors for the mechanical core field;
+- virtual Surface / Soft / Core layers generated from body-region formulas along the MHR skinning-derived core direction;
+- mass fractions based on local surface area x core radius rather than vertex density;
+- sparse observed Sapiens controllers sampled near curvature/semantic boundaries/joints and bound back to the complete MHR body;
+- clothing/hair/shoes retained as shell controllers rather than converted into body tissue;
 - semantic topology cuts to avoid welding incompatible high-confidence bodyparts at self-contact (for example hand-to-torso);
 - clothing/accessories intentionally kept as separate surface shells from body skin;
 - external-task slots for each Marigold modality;
@@ -99,3 +105,21 @@ It then samples Pointmap XYZ at confidence-weighted Sapiens MHR70 landmarks and 
 Skin/body semantic matches receive full weight. Clothing, socks and shoes are deliberately weak constraints, while semantically unrelated self-occlusion samples are nearly ignored. IRLS further suppresses remaining outliers.
 
 The output includes transformed MHR vertices/joints, camera intrinsics, residuals and quality flags. This alignment is structural; it does not inflate the body envelope to match outer clothing.
+
+
+## Complete body physics proxy
+
+The mechanical body is generated from a configurable low MHR LOD, not from the visible Sapiens pointmap alone. The MHR envelope supplies occluded/backside body regions and the body under clothing.
+
+The worker uses MHR converted assets (rig.npz plus lodN.npz) to retain joint hierarchy, mesh topology, skin indices and normalized skin weights. Helper/twist and facial micro-joints are collapsed to structural ancestors only for the mechanical core field.
+
+For every MHR body surface vertex, a skeletal core anchor is computed from its remapped skin weights. Surface, Soft and Core nodes are placed as body-region-dependent fractions of that local surface-to-core radius. These fractions are simulation priors, not anatomical measurements.
+
+Per-node mass weights use local mesh area multiplied by the core radius and are normalized. Total mass is assigned later by the runtime/user profile, so tessellation density does not change physical mass.
+
+To use this stage, install current MHR and download converted assets for the chosen LOD, for example:
+
+    pip install mhr
+    mhr-download-assets --lod 4
+
+Set physics_proxy.mhr_assets_dir to the resulting assets folder.

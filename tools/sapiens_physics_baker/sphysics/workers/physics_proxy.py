@@ -1,0 +1,422 @@
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from pathlib import Path
+
+EVENT_PREFIX = "SPHYSICS_EVENT="
+
+REGION_NAMES = [
+    "unknown","torso","head_neck",
+    "left_upper_arm","left_lower_arm","left_hand",
+    "right_upper_arm","right_lower_arm","right_hand",
+    "left_upper_leg","left_lower_leg","left_foot",
+    "right_upper_leg","right_lower_leg","right_foot",
+]
+
+REGION_UNKNOWN = 0
+REGION_TORSO = 1
+REGION_HEAD = 2
+REGION_L_UPPER_ARM = 3
+REGION_L_LOWER_ARM = 4
+REGION_L_HAND = 5
+REGION_R_UPPER_ARM = 6
+REGION_R_LOWER_ARM = 7
+REGION_R_HAND = 8
+REGION_L_UPPER_LEG = 9
+REGION_L_LOWER_LEG = 10
+REGION_L_FOOT = 11
+REGION_R_UPPER_LEG = 12
+REGION_R_LOWER_LEG = 13
+REGION_R_FOOT = 14
+
+BG=0; APPAREL=1; EYEGLASS=2; FACE=3; HAIR=4
+L_FOOT=5; L_HAND=6; L_LOWER_ARM=7; L_LOWER_LEG=8; L_SHOE=9; L_SOCK=10; L_UPPER_ARM=11; L_UPPER_LEG=12
+LOWER_CLOTHING=13
+R_FOOT=14; R_HAND=15; R_LOWER_ARM=16; R_LOWER_LEG=17; R_SHOE=18; R_SOCK=19; R_UPPER_ARM=20; R_UPPER_LEG=21
+TORSO=22; UPPER_CLOTHING=23; LOWER_LIP=24; UPPER_LIP=25; LOWER_TEETH=26; UPPER_TEETH=27; TONGUE=28
+
+BODY_LABELS = {
+    FACE,L_FOOT,L_HAND,L_LOWER_ARM,L_LOWER_LEG,L_UPPER_ARM,L_UPPER_LEG,
+    R_FOOT,R_HAND,R_LOWER_ARM,R_LOWER_LEG,R_UPPER_ARM,R_UPPER_LEG,TORSO,
+    LOWER_LIP,UPPER_LIP,LOWER_TEETH,UPPER_TEETH,TONGUE,
+}
+SHELL_LABELS = {APPAREL,EYEGLASS,HAIR,L_SHOE,L_SOCK,LOWER_CLOTHING,R_SHOE,R_SOCK,UPPER_CLOTHING}
+
+LAYER_PROFILE = {
+    REGION_UNKNOWN:(0.20,0.60), REGION_TORSO:(0.26,0.64), REGION_HEAD:(0.16,0.52),
+    REGION_L_UPPER_ARM:(0.22,0.62), REGION_L_LOWER_ARM:(0.17,0.58), REGION_L_HAND:(0.11,0.48),
+    REGION_R_UPPER_ARM:(0.22,0.62), REGION_R_LOWER_ARM:(0.17,0.58), REGION_R_HAND:(0.11,0.48),
+    REGION_L_UPPER_LEG:(0.26,0.64), REGION_L_LOWER_LEG:(0.18,0.60), REGION_L_FOOT:(0.12,0.50),
+    REGION_R_UPPER_LEG:(0.26,0.64), REGION_R_LOWER_LEG:(0.18,0.60), REGION_R_FOOT:(0.12,0.50),
+}
+
+ZERO_CORE_PARTS = {"eye","tongue","teeth","brow","cheek","lip","ear","nose","body_world"}
+HELPER_PARTS = {"twist","_null","_proc","helper","aim"}
+
+
+def emit(event: str, **payload) -> None:
+    print(EVENT_PREFIX + json.dumps({"event":event,"time":time.time(),**payload}, separators=(",",":")), flush=True)
+
+
+def parse_args() -> argparse.Namespace:
+    p=argparse.ArgumentParser()
+    p.add_argument("--mhr-assets-dir", required=True)
+    p.add_argument("--mhr-final", required=True)
+    p.add_argument("--alignment", required=True)
+    p.add_argument("--surface", required=True)
+    p.add_argument("--surface-meta", required=True)
+    p.add_argument("--output-dir", required=True)
+    p.add_argument("--lod", type=int, default=4, choices=list(range(7)))
+    p.add_argument("--device", default="cpu")
+    p.add_argument("--controller-cell-px", type=int, default=12)
+    p.add_argument("--max-observed-controllers", type=int, default=8000)
+    p.add_argument("--uv-cost-weight", type=float, default=0.25)
+    return p.parse_args()
+
+
+def side_of(name: str) -> str | None:
+    n=name.lower()
+    if "left" in n or "_l_" in n or n.startswith("l_") or n.startswith("p_l_"): return "l"
+    if "right" in n or "_r_" in n or n.startswith("r_") or n.startswith("p_r_"): return "r"
+    return None
+
+
+def classify_joint(name: str) -> int:
+    n=name.lower(); side=side_of(n)
+    if any(k in n for k in ("thumb","index","middle","ring","pinky","wrist","hand")):
+        return REGION_L_HAND if side=="l" else REGION_R_HAND if side=="r" else REGION_UNKNOWN
+    if any(k in n for k in ("foot","talocrural","subtalar","transversetarsal","ball","toe","heel")):
+        return REGION_L_FOOT if side=="l" else REGION_R_FOOT if side=="r" else REGION_UNKNOWN
+    if any(k in n for k in ("lowarm","lowerarm","lower_arm","forearm")):
+        return REGION_L_LOWER_ARM if side=="l" else REGION_R_LOWER_ARM if side=="r" else REGION_UNKNOWN
+    if any(k in n for k in ("uparm","upperarm","upper_arm")):
+        return REGION_L_UPPER_ARM if side=="l" else REGION_R_UPPER_ARM if side=="r" else REGION_UNKNOWN
+    if any(k in n for k in ("lowleg","lowerleg","lower_leg","calf","shin")):
+        return REGION_L_LOWER_LEG if side=="l" else REGION_R_LOWER_LEG if side=="r" else REGION_UNKNOWN
+    if any(k in n for k in ("upleg","upperleg","upper_leg","thigh")):
+        return REGION_L_UPPER_LEG if side=="l" else REGION_R_UPPER_LEG if side=="r" else REGION_UNKNOWN
+    if any(k in n for k in ("head","neck","skull","jaw")): return REGION_HEAD
+    if any(k in n for k in ("spine","chest","pelvis","hip","clavicle","shoulder","torso","root")): return REGION_TORSO
+    if "arm" in n and side is not None: return REGION_L_UPPER_ARM if side=="l" else REGION_R_UPPER_ARM
+    if "leg" in n and side is not None: return REGION_L_UPPER_LEG if side=="l" else REGION_R_UPPER_LEG
+    return REGION_UNKNOWN
+
+
+def is_structural_joint(name: str) -> bool:
+    n=name.lower()
+    if any(k in n for k in ZERO_CORE_PARTS): return False
+    if any(k in n for k in HELPER_PARTS): return False
+    return True
+
+
+def nearest_structural_ancestor(j: int, names: list[str], parents, structural) -> int:
+    seen=set(); cur=int(j)
+    while cur>=0 and cur not in seen:
+        seen.add(cur)
+        if structural[cur]: return cur
+        cur=int(parents[cur])
+    for idx,enabled in enumerate(structural):
+        if enabled: return idx
+    return int(j)
+
+
+def remap_skin_influences(indices, weights, names, parents, np):
+    structural=np.asarray([is_structural_joint(n) for n in names], dtype=bool)
+    core_map=np.asarray([nearest_structural_ancestor(i,names,parents,structural) for i in range(len(names))], dtype=np.int32)
+    vcount,slots=indices.shape
+    out_idx=np.zeros((vcount,4),dtype=np.int32); out_w=np.zeros((vcount,4),dtype=np.float32)
+    for v in range(vcount):
+        acc={}
+        for k in range(slots):
+            w=float(weights[v,k])
+            if w<=1e-8: continue
+            mapped=int(core_map[int(indices[v,k])])
+            acc[mapped]=acc.get(mapped,0.0)+w
+        if not acc: acc[int(core_map[int(indices[v,0])])]=1.0
+        items=sorted(acc.items(), key=lambda item:item[1], reverse=True)[:4]
+        total=sum(w for _,w in items) or 1.0
+        for k,(j,w) in enumerate(items):
+            out_idx[v,k]=j; out_w[v,k]=w/total
+    return out_idx,out_w,structural,core_map
+
+
+def quat_xyzw_to_matrix(q,np):
+    q=np.asarray(q,dtype=np.float64); q=q/np.clip(np.linalg.norm(q,axis=-1,keepdims=True),1e-12,None)
+    x,y,z,w=[q[...,i] for i in range(4)]
+    out=np.empty(q.shape[:-1]+(3,3),dtype=np.float64)
+    out[...,0,0]=1-2*(y*y+z*z); out[...,0,1]=2*(x*y-z*w); out[...,0,2]=2*(x*z+y*w)
+    out[...,1,0]=2*(x*y+z*w); out[...,1,1]=1-2*(x*x+z*z); out[...,1,2]=2*(y*z-x*w)
+    out[...,2,0]=2*(x*z-y*w); out[...,2,1]=2*(y*z+x*w); out[...,2,2]=1-2*(x*x+y*y)
+    return out
+
+
+def apply_similarity(points,scale,R,t,np):
+    p=np.asarray(points,dtype=np.float64)
+    return (scale*(p@R.T)+t).astype(np.float32)
+
+
+def project_uv(points,K,source_w,source_h,np):
+    p=np.asarray(points,dtype=np.float64); z=p[:,2]
+    uv=np.full((len(p),2),np.nan,dtype=np.float64); good=z>1e-8
+    uv[good,0]=(K[0,0]*p[good,0]/z[good]+K[0,2])/max(1,source_w-1)
+    uv[good,1]=(K[1,1]*p[good,1]/z[good]+K[1,2])/max(1,source_h-1)
+    return uv.astype(np.float32)
+
+
+def unique_edges(faces,np):
+    e=np.concatenate([faces[:,[0,1]],faces[:,[1,2]],faces[:,[2,0]]],axis=0).astype(np.int64)
+    e.sort(axis=1)
+    return np.unique(e,axis=0).astype(np.int32)
+
+
+def vertex_area(vertices,faces,np):
+    a=vertices[faces[:,0]]; b=vertices[faces[:,1]]; c=vertices[faces[:,2]]
+    tri=0.5*np.linalg.norm(np.cross(b-a,c-a),axis=1)
+    area=np.zeros(len(vertices),dtype=np.float64); share=tri/3.0
+    np.add.at(area,faces[:,0],share); np.add.at(area,faces[:,1],share); np.add.at(area,faces[:,2],share)
+    return area.astype(np.float32)
+
+
+def profile_arrays(regions,np):
+    soft=np.empty(len(regions),dtype=np.float32); core=np.empty(len(regions),dtype=np.float32)
+    for rid in range(len(REGION_NAMES)):
+        mask=regions==rid; a,b=LAYER_PROFILE.get(rid,LAYER_PROFILE[REGION_UNKNOWN])
+        soft[mask]=a; core[mask]=b
+    return soft,core
+
+
+def body_region_from_skin(skin_idx,skin_w,joint_regions,np):
+    regions=np.empty(len(skin_idx),dtype=np.uint8)
+    for v in range(len(skin_idx)):
+        scores={}
+        for j,w in zip(skin_idx[v],skin_w[v]):
+            r=int(joint_regions[int(j)]); scores[r]=scores.get(r,0.0)+float(w)
+        regions[v]=max(scores.items(),key=lambda item:item[1])[0] if scores else REGION_UNKNOWN
+    return regions
+
+
+def build_core_anchor(joint_positions,skin_idx,skin_w,np):
+    anchors=np.zeros((len(skin_idx),3),dtype=np.float32)
+    for k in range(skin_idx.shape[1]): anchors+=joint_positions[skin_idx[:,k]]*skin_w[:,k:k+1]
+    return anchors
+
+
+def semantic_region_penalty(label:int,body_regions,np):
+    adjacent=set()
+    if label in {FACE,LOWER_LIP,UPPER_LIP,LOWER_TEETH,UPPER_TEETH,TONGUE,HAIR,EYEGLASS}: preferred={REGION_HEAD}
+    elif label==L_HAND: preferred={REGION_L_HAND}; adjacent={REGION_L_LOWER_ARM}
+    elif label==L_LOWER_ARM: preferred={REGION_L_LOWER_ARM}; adjacent={REGION_L_HAND,REGION_L_UPPER_ARM}
+    elif label==L_UPPER_ARM: preferred={REGION_L_UPPER_ARM}; adjacent={REGION_L_LOWER_ARM,REGION_TORSO}
+    elif label==R_HAND: preferred={REGION_R_HAND}; adjacent={REGION_R_LOWER_ARM}
+    elif label==R_LOWER_ARM: preferred={REGION_R_LOWER_ARM}; adjacent={REGION_R_HAND,REGION_R_UPPER_ARM}
+    elif label==R_UPPER_ARM: preferred={REGION_R_UPPER_ARM}; adjacent={REGION_R_LOWER_ARM,REGION_TORSO}
+    elif label==L_FOOT: preferred={REGION_L_FOOT}; adjacent={REGION_L_LOWER_LEG}
+    elif label==L_LOWER_LEG: preferred={REGION_L_LOWER_LEG}; adjacent={REGION_L_FOOT,REGION_L_UPPER_LEG}
+    elif label==L_UPPER_LEG: preferred={REGION_L_UPPER_LEG}; adjacent={REGION_L_LOWER_LEG,REGION_TORSO}
+    elif label==R_FOOT: preferred={REGION_R_FOOT}; adjacent={REGION_R_LOWER_LEG}
+    elif label==R_LOWER_LEG: preferred={REGION_R_LOWER_LEG}; adjacent={REGION_R_FOOT,REGION_R_UPPER_LEG}
+    elif label==R_UPPER_LEG: preferred={REGION_R_UPPER_LEG}; adjacent={REGION_R_LOWER_LEG,REGION_TORSO}
+    elif label==TORSO:
+        preferred={REGION_TORSO}; adjacent={REGION_HEAD,REGION_L_UPPER_ARM,REGION_R_UPPER_ARM,REGION_L_UPPER_LEG,REGION_R_UPPER_LEG}
+    elif label==UPPER_CLOTHING: preferred={REGION_TORSO,REGION_L_UPPER_ARM,REGION_R_UPPER_ARM,REGION_L_LOWER_ARM,REGION_R_LOWER_ARM}
+    elif label==LOWER_CLOTHING: preferred={REGION_TORSO,REGION_L_UPPER_LEG,REGION_R_UPPER_LEG,REGION_L_LOWER_LEG,REGION_R_LOWER_LEG}
+    elif label in {L_SHOE,L_SOCK}: preferred={REGION_L_FOOT,REGION_L_LOWER_LEG}
+    elif label in {R_SHOE,R_SOCK}: preferred={REGION_R_FOOT,REGION_R_LOWER_LEG}
+    else: preferred=set(range(len(REGION_NAMES)))
+    penalty=np.full(len(body_regions),0.45,dtype=np.float32)
+    if preferred: penalty[np.isin(body_regions,list(preferred))]=0.0
+    if adjacent: penalty[np.isin(body_regions,list(adjacent))]=0.04
+    unk=body_regions==REGION_UNKNOWN; penalty[unk]=np.minimum(penalty[unk],0.15)
+    return penalty
+
+
+def nearest_body_binding(observed_pos,observed_uv,observed_labels,body_pos,body_uv,body_regions,uv_cost_weight,np):
+    n=len(observed_pos); result=np.empty(n,dtype=np.int32)
+    bbox_min=np.nanmin(body_pos,axis=0); bbox_max=np.nanmax(body_pos,axis=0)
+    body_scale=max(float(np.linalg.norm(bbox_max-bbox_min)),1e-4)
+    bp=body_pos.astype(np.float64); body_norm2=np.sum(bp**2,axis=1)[None,:]
+    for start in range(0,n,128):
+        end=min(n,start+128); q=observed_pos[start:end].astype(np.float64)
+        d3=np.maximum(0.0,np.sum(q**2,axis=1)[:,None]+body_norm2-2.0*(q@bp.T))/(body_scale*body_scale)
+        quv=observed_uv[start:end].astype(np.float64)
+        duv=np.sum((quv[:,None,:]-body_uv[None,:,:].astype(np.float64))**2,axis=2)
+        duv[~np.isfinite(duv)]=1.0
+        cost=d3+uv_cost_weight*duv
+        for li,label in enumerate(observed_labels[start:end]): cost[li]+=semantic_region_penalty(int(label),body_regions,np)
+        result[start:end]=np.argmin(cost,axis=1).astype(np.int32)
+    return result
+
+
+def controller_priority(surface,meta,joint_uv,cell_px,max_controllers,np):
+    xy=np.asarray(surface["source_grid_xy"],dtype=np.int32)
+    labels=np.asarray(surface["semantic_label"],dtype=np.uint8)
+    conf=np.asarray(surface["geometry_confidence"],dtype=np.float32)
+    normals=np.asarray(surface["normal_phys"],dtype=np.float32)
+    entropy=np.asarray(surface["semantic_entropy"],dtype=np.float32)
+    h,w=[int(x) for x in meta["raster_size_hw"]]
+    grid=np.full((h,w),-1,dtype=np.int32); grid[xy[:,1],xy[:,0]]=np.arange(len(xy),dtype=np.int32)
+    boundary=np.zeros(len(xy),dtype=np.float32); curvature=np.zeros(len(xy),dtype=np.float32)
+    for dx,dy in ((1,0),(0,1)):
+        x2=xy[:,0]+dx; y2=xy[:,1]+dy; valid=(x2>=0)&(x2<w)&(y2>=0)&(y2<h)
+        nbr=np.full(len(xy),-1,dtype=np.int32); nbr[valid]=grid[y2[valid],x2[valid]]
+        ok=nbr>=0
+        if not np.any(ok): continue
+        ii=np.nonzero(ok)[0]; jj=nbr[ok]; diff=labels[ii]!=labels[jj]
+        boundary[ii[diff]]=1.0; boundary[jj[diff]]=1.0
+        dots=np.clip(np.sum(normals[ii]*normals[jj],axis=1),-1.0,1.0); curv=1.0-dots
+        curvature[ii]=np.maximum(curvature[ii],curv); curvature[jj]=np.maximum(curvature[jj],curv)
+    boost_grid=np.zeros((h,w),dtype=np.float32); radius=max(2,int(cell_px*2))
+    for uv in joint_uv:
+        if not np.isfinite(uv).all(): continue
+        cx=int(round(float(uv[0])*max(1,w-1))); cy=int(round(float(uv[1])*max(1,h-1)))
+        x0,x1=max(0,cx-radius),min(w,cx+radius+1); y0,y1=max(0,cy-radius),min(h,cy+radius+1)
+        if x0>=x1 or y0>=y1: continue
+        yy,xx=np.mgrid[y0:y1,x0:x1]; d2=(xx-cx)**2+(yy-cy)**2
+        boost=np.exp(-0.5*d2/max(1.0,(0.65*radius)**2)).astype(np.float32)
+        boost_grid[y0:y1,x0:x1]=np.maximum(boost_grid[y0:y1,x0:x1],boost)
+    joint_boost=boost_grid[xy[:,1],xy[:,0]]
+    priority=np.clip(conf,0.02,1.0)*(1.0+1.8*curvature+1.2*boundary+2.0*joint_boost+0.25*np.clip(entropy,0,1))
+    effective=max(1,int(cell_px)); estimated=math.ceil(w/effective)*math.ceil(h/effective)
+    if max_controllers>0 and estimated>max_controllers:
+        effective=max(effective,int(math.ceil(math.sqrt((w*h)/max_controllers))))
+    cols=int(math.ceil(w/effective)); cell_id=(xy[:,1]//effective)*cols+(xy[:,0]//effective)
+    order=np.lexsort((-priority,cell_id)); sorted_cells=cell_id[order]; _,first=np.unique(sorted_cells,return_index=True)
+    selected=order[first]
+    if max_controllers>0 and len(selected)>max_controllers: selected=selected[np.argsort(priority[selected])[-max_controllers:]]
+    return np.sort(selected),priority[selected],effective
+
+
+def main() -> int:
+    args=parse_args()
+    import numpy as np
+    import torch
+    from mhr import MHR
+
+    assets=Path(args.mhr_assets_dir)
+    required=[assets/"rig.npz",assets/f"lod{args.lod}.npz"]
+    missing=[str(p) for p in required if not p.is_file()]
+    if missing:
+        raise FileNotFoundError("Missing MHR converted assets: "+", ".join(missing)+f". Run mhr-download-assets --lod {args.lod}")
+
+    final=np.load(args.mhr_final); alignment=np.load(args.alignment); surface=np.load(args.surface)
+    meta=json.loads(Path(args.surface_meta).read_text(encoding="utf-8"))
+
+    device=torch.device(args.device)
+    emit("phase",phase="load_mhr_lod",progress=0.0,lod=args.lod,device=str(device))
+    model=MHR.from_files(folder=assets,device=device,lod=args.lod); model.eval()
+    identity=torch.as_tensor(final["identity_coeffs"],dtype=torch.float32,device=device).reshape(1,-1)
+    params=torch.as_tensor(final["model_parameters"],dtype=torch.float32,device=device).reshape(1,-1)
+    expr=torch.as_tensor(final["face_expr_coeffs"],dtype=torch.float32,device=device).reshape(1,-1)
+    with torch.inference_mode(): vertices_raw,skeleton_state=model(identity,params,expr)
+    vertices_raw=vertices_raw[0].detach().cpu().numpy().astype(np.float32)
+    skeleton_raw=skeleton_state[0].detach().cpu().numpy().astype(np.float32)
+
+    char=model.character_torch
+    faces=model.faces.detach().cpu().numpy().astype(np.int32)
+    names=[str(x) for x in char.skeleton.joint_names]
+    parents=char.skeleton.joint_parents.detach().cpu().numpy().astype(np.int32)
+    raw_idx=char.linear_blend_skinning.skin_indices.detach().cpu().numpy().astype(np.int32)
+    raw_w=char.linear_blend_skinning.skin_weights.detach().cpu().numpy().astype(np.float32)
+    emit("phase",phase="load_mhr_lod",progress=1.0,body_vertices=len(vertices_raw),faces=len(faces),joints=len(names))
+
+    A=np.diag([1.0,-1.0,-1.0]).astype(np.float64)
+    cam_t=np.asarray(final["camera_translation"],dtype=np.float64).reshape(3)
+    va=vertices_raw.astype(np.float64)/100.0; va[:,1:3]*=-1.0; vc=va+cam_t[None,:]
+    ja=skeleton_raw[:,:3].astype(np.float64)/100.0; ja[:,1:3]*=-1.0; jc=ja+cam_t[None,:]
+    scale=float(np.asarray(alignment["scale"]).reshape(-1)[0]); R=np.asarray(alignment["rotation"],dtype=np.float64).reshape(3,3)
+    t=np.asarray(alignment["translation"],dtype=np.float64).reshape(3); K=np.asarray(alignment["pointmap_intrinsics"],dtype=np.float64).reshape(3,3)
+    body=apply_similarity(vc,scale,R,t,np); joints=apply_similarity(jc,scale,R,t,np)
+
+    # Source dimensions are reconstructed from the source-normalized mesh UV range and fitted principal point.
+    source_w=max(2,int(round(2.0*K[0,2]+1.0))); source_h=max(2,int(round(2.0*K[1,2]+1.0)))
+
+    raw_rot=quat_xyzw_to_matrix(skeleton_raw[:,3:7],np)
+    global_rot=np.einsum("ab,jbc->jac",R@A,raw_rot).astype(np.float32)
+    local_rot=np.empty_like(global_rot); local_offset=np.zeros((len(names),3),dtype=np.float32); bone_length=np.zeros(len(names),dtype=np.float32)
+    for j in range(len(names)):
+        p=int(parents[j])
+        if p<0: local_rot[j]=global_rot[j]
+        else:
+            local_rot[j]=global_rot[p].T@global_rot[j]
+            delta=joints[j]-joints[p]; local_offset[j]=global_rot[p].T@delta; bone_length[j]=float(np.linalg.norm(delta))
+
+    skin_idx,skin_w,structural,core_map=remap_skin_influences(raw_idx,raw_w,names,parents,np)
+    joint_regions=np.asarray([classify_joint(n) for n in names],dtype=np.uint8)
+    body_regions=body_region_from_skin(skin_idx,skin_w,joint_regions,np)
+    anchor=build_core_anchor(joints,skin_idx,skin_w,np)
+    radial=anchor-body; radius=np.linalg.norm(radial,axis=1).astype(np.float32); direction=radial/np.clip(radius[:,None],1e-6,None)
+    soft_frac,core_frac=profile_arrays(body_regions,np)
+    soft=body+direction*(radius*soft_frac)[:,None]; core=body+direction*(radius*core_frac)[:,None]
+
+    area=vertex_area(body,faces,np); vol=area.astype(np.float64)*np.clip(radius.astype(np.float64),1e-5,None)
+    mass=(vol/vol.sum()).astype(np.float32) if float(vol.sum())>1e-12 else np.full(len(body),1.0/max(1,len(body)),dtype=np.float32)
+    joint_mass=np.zeros(len(names),dtype=np.float64)
+    for k in range(skin_idx.shape[1]): np.add.at(joint_mass,skin_idx[:,k],mass.astype(np.float64)*skin_w[:,k].astype(np.float64))
+    if joint_mass.sum()>0: joint_mass/=joint_mass.sum()
+
+    physics_parent=np.full(len(names),-1,dtype=np.int32)
+    for j in range(len(names)):
+        if not structural[j]: continue
+        p=int(parents[j]); seen=set()
+        while p>=0 and p not in seen and not structural[p]: seen.add(p); p=int(parents[p])
+        physics_parent[j]=p
+
+    edges=unique_edges(faces,np)
+    body_uv=project_uv(body,K,source_w,source_h,np); joint_uv=project_uv(joints,K,source_w,source_h,np)
+    selected,priority,effective=controller_priority(surface,meta,joint_uv,args.controller_cell_px,args.max_observed_controllers,np)
+    all_pos=np.asarray(surface["vertices"],dtype=np.float32); all_uv=np.asarray(surface["uv_source_top_left"],dtype=np.float32)
+    all_label=np.asarray(surface["semantic_label"],dtype=np.uint8); all_conf=np.asarray(surface["geometry_confidence"],dtype=np.float32)
+    all_normal=np.asarray(surface["normal_phys"],dtype=np.float32)
+    opos=all_pos[selected]; ouv=all_uv[selected]; olab=all_label[selected]; oconf=all_conf[selected]; onormal=all_normal[selected]
+    emit("phase",phase="bind_observed_surface",progress=0.0,controllers=len(selected),cell_px=effective)
+    bind=nearest_body_binding(opos,ouv,olab,body,body_uv,body_regions,args.uv_cost_weight,np)
+    oskin_idx=skin_idx[bind]; oskin_w=skin_w[bind]; oregion=body_regions[bind]; offset=opos-body[bind]
+    okind=np.asarray([0 if int(x) in BODY_LABELS else 1 if int(x) in SHELL_LABELS else 2 for x in olab],dtype=np.uint8)
+    emit("phase",phase="bind_observed_surface",progress=1.0)
+
+    out=Path(args.output_dir); out.mkdir(parents=True,exist_ok=True)
+    np.savez_compressed(out/"physics_proxy.npz",
+        body_surface=body.astype(np.float32),body_soft=soft.astype(np.float32),body_core=core.astype(np.float32),
+        body_core_anchor=anchor.astype(np.float32),body_core_direction=direction.astype(np.float16),body_core_radius=radius,
+        body_region=body_regions,body_soft_fraction=soft_frac.astype(np.float16),body_core_fraction=core_frac.astype(np.float16),
+        body_mass_weight=mass,body_faces=faces,body_edges=edges,body_skin_indices=skin_idx,body_skin_weights=skin_w.astype(np.float16),
+        joint_positions=joints.astype(np.float32),joint_global_rotations=global_rot,joint_local_rotations=local_rot,
+        joint_local_rest_offset=local_offset,joint_bone_length=bone_length,joint_parent=parents,joint_physics_parent=physics_parent,
+        joint_structural_mask=structural.astype(np.uint8),joint_region=joint_regions,joint_mass_fraction=joint_mass.astype(np.float32),
+        observed_position=opos,observed_uv=ouv,observed_normal_phys=onormal.astype(np.float16),observed_semantic_label=olab,
+        observed_geometry_confidence=oconf.astype(np.float16),observed_priority=priority.astype(np.float16),observed_kind=okind,
+        observed_body_bind_vertex=bind,observed_body_region=oregion,observed_skin_indices=oskin_idx,
+        observed_skin_weights=oskin_w.astype(np.float16),observed_rest_offset=offset.astype(np.float32))
+
+    unknown=int(np.sum(body_regions==REGION_UNKNOWN)); structural_count=int(np.sum(structural))
+    metadata={
+        "schema":"sphysics.physics_proxy.v1","mhr_lod":args.lod,"body_vertex_count":len(body),"body_face_count":len(faces),
+        "body_edge_count":len(edges),"joint_count":len(names),"structural_joint_count":structural_count,
+        "observed_controller_count":len(selected),"observed_controller_cell_px":effective,
+        "observed_kind_counts":{"body":int(np.sum(okind==0)),"shell":int(np.sum(okind==1)),"other":int(np.sum(okind==2))},
+        "region_names":REGION_NAMES,"body_region_counts":{REGION_NAMES[i]:int(np.sum(body_regions==i)) for i in range(len(REGION_NAMES))},
+        "joint_names":names,
+        "layer_profiles":{REGION_NAMES[i]:{"surface_to_soft_fraction_of_core_radius":float(LAYER_PROFILE[i][0]),"surface_to_core_fraction_of_core_radius":float(LAYER_PROFILE[i][1])} for i in range(len(REGION_NAMES))},
+        "mass_model":{"type":"normalized_area_times_core_radius","note":"Total mass is assigned later; tessellation density does not set physical mass."},
+        "notes":[
+            "MHR low-LOD envelope is the complete body proxy, including occluded/backside regions.",
+            "Sapiens observed controllers bind visible geometry to the MHR structure; they do not invent hidden anatomy.",
+            "Surface/Soft/Core depths are dimensionless simulation priors by body region, not anatomical measurements.",
+            "Facial micro/helper/twist joints are collapsed only for mechanical core anchoring; full MHR skinning remains the source.",
+            "Clothing/hair/shoes are shell controllers and are not converted into body Soft/Core thickness."
+        ],
+        "quality_flags":[]
+    }
+    if unknown/max(1,len(body_regions))>0.20: metadata["quality_flags"].append("many_mhr_vertices_have_unknown_physics_region")
+    if structural_count<10: metadata["quality_flags"].append("too_few_structural_joints_detected")
+    (out/"physics_proxy.json").write_text(json.dumps(metadata,indent=2),encoding="utf-8")
+    emit("physics_proxy_complete",body_vertices=len(body),structural_joints=structural_count,observed_controllers=len(selected),
+         quality="ok" if not metadata["quality_flags"] else "warning",flags=metadata["quality_flags"])
+    return 0
+
+
+if __name__=="__main__":
+    raise SystemExit(main())

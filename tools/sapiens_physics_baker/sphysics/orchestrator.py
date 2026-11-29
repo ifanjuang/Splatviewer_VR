@@ -46,7 +46,7 @@ class Baker:
         self.pose_worker_script = workers / "sapiens_pose.py"
         self.sam3d_worker_script = workers / "sam3d_body.py"
         self.mhr_refine_worker_script = workers / "mhr_refine.py"
-        self.surface_fusion_worker_script = workers / "surface_fusion.py"\n        self.geometry_alignment_worker_script = workers / "geometry_alignment.py"
+        self.surface_fusion_worker_script = workers / "surface_fusion.py"\n        self.geometry_alignment_worker_script = workers / "geometry_alignment.py"\n        self.physics_proxy_worker_script = workers / "physics_proxy.py"
         self.manifest: dict[str, Any] = {
             "schema": ASSET_SCHEMA,
             "baker_version": __version__,
@@ -396,6 +396,47 @@ class Baker:
             outputs=["geometry_alignment.npz", "geometry_alignment.json"],
             signature=signature,
         )]
+
+    def _build_physics_proxy_task(self, fusion: Task | None, refine: Task | None, alignment: Task | None) -> list[Task]:
+        spec = self.job.raw.get("physics_proxy") or {}
+        if spec.get("enabled", True) is False:
+            return []
+        if fusion is None or refine is None or alignment is None:
+            emit("task_unavailable", task="physics.proxy", reason="requires fusion.surface, mhr.refine and fusion.geometry_alignment")
+            return []
+        assets_dir = spec.get("mhr_assets_dir")
+        if not assets_dir:
+            emit("task_unavailable", task="physics.proxy", reason="physics_proxy.mhr_assets_dir is not configured")
+            return []
+        runtime = spec.get("runtime") or self.job.sam3d_body.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        lod = int(spec.get("lod", 4))
+        argv = [
+            python, str(self.physics_proxy_worker_script),
+            "--mhr-assets-dir", str(assets_dir),
+            "--mhr-final", str(self._task_dir(refine) / "mhr_final.npz"),
+            "--alignment", str(self._task_dir(alignment) / "geometry_alignment.npz"),
+            "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
+            "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--lod", str(lod),
+            "--device", str(spec.get("device", "cpu")),
+            "--controller-cell-px", str(int(spec.get("controller_cell_px", 12))),
+            "--max-observed-controllers", str(int(spec.get("max_observed_controllers", 8000))),
+            "--uv-cost-weight", str(float(spec.get("uv_cost_weight", 0.25))),
+        ]
+        signature = {
+            "provider":"sphysics","worker":"physics_proxy.v1",
+            "mhr_assets_dir":lightweight_path_fingerprint(assets_dir),
+            "mhr_refine_cache_key":self._task_key(refine),"alignment_cache_key":self._task_key(alignment),
+            "surface_cache_key":self._task_key(fusion),
+            "settings":{"lod":lod,"device":str(spec.get("device","cpu")),"controller_cell_px":int(spec.get("controller_cell_px",12)),
+                        "max_observed_controllers":int(spec.get("max_observed_controllers",8000)),
+                        "uv_cost_weight":float(spec.get("uv_cost_weight",0.25))}
+        }
+        return [Task(name="physics.proxy",argv=argv,cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+                     env={str(k):str(v) for k,v in (runtime.get("env") or {}).items()},
+                     outputs=["physics_proxy.npz","physics_proxy.json"],signature=signature)]
 
     def _build_external_task(self, name: str, spec: Any) -> list[Task]:
         if not spec or spec.get("enabled", False) is False:

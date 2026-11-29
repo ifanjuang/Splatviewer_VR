@@ -70,6 +70,19 @@
     "sample_radius": 3,
     "irls_iters": 8
   },
+  "physics_proxy": {
+    "enabled": true,
+    "mhr_assets_dir": "Q:/AI/MHR/assets",
+    "lod": 4,
+    "device": "cpu",
+    "controller_cell_px": 12,
+    "max_observed_controllers": 8000,
+    "uv_cost_weight": 0.25,
+    "runtime": {
+      "python": "Q:/AI/envs/mhr/python.exe",
+      "cwd": "Q:/AI/MHR"
+    }
+  },
   "marigold": {
     "depth": {
       "enabled": false,
