@@ -64,6 +64,12 @@
     "score_threshold": 0.25,
     "optimize_identity": false
   },
+  "geometry_alignment": {
+    "enabled": true,
+    "pose_score_threshold": 0.2,
+    "sample_radius": 3,
+    "irls_iters": 8
+  },
   "marigold": {
     "depth": {
       "enabled": false,

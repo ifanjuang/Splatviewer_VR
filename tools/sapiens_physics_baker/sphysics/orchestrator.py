@@ -46,7 +46,7 @@ class Baker:
         self.pose_worker_script = workers / "sapiens_pose.py"
         self.sam3d_worker_script = workers / "sam3d_body.py"
         self.mhr_refine_worker_script = workers / "mhr_refine.py"
-        self.surface_fusion_worker_script = workers / "surface_fusion.py"
+        self.surface_fusion_worker_script = workers / "surface_fusion.py"\n        self.geometry_alignment_worker_script = workers / "geometry_alignment.py"
         self.manifest: dict[str, Any] = {
             "schema": ASSET_SCHEMA,
             "baker_version": __version__,
@@ -347,6 +347,53 @@ class Baker:
             cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
             env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
             outputs=["mhr_final.npz", "mhr_final.json"],
+            signature=signature,
+        )]
+
+    def _build_geometry_alignment_task(self, pose: Task | None, fusion: Task | None, refine: Task | None) -> list[Task]:
+        spec = self.job.raw.get("geometry_alignment") or {}
+        if spec.get("enabled", True) is False:
+            return []
+        if pose is None or fusion is None or refine is None:
+            emit(
+                "task_unavailable",
+                task="fusion.geometry_alignment",
+                reason="requires sapiens.pose, fusion.surface and mhr.refine",
+            )
+            return []
+
+        runtime = spec.get("runtime") or self.job.sapiens.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        argv = [
+            python,
+            str(self.geometry_alignment_worker_script),
+            "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
+            "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
+            "--mhr-final", str(self._task_dir(refine) / "mhr_final.npz"),
+            "--pose-mhr70", str(self._task_dir(pose) / "pose_mhr70.json"),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--pose-score-threshold", str(float(spec.get("pose_score_threshold", 0.20))),
+            "--sample-radius", str(int(spec.get("sample_radius", 3))),
+            "--irls-iters", str(int(spec.get("irls_iters", 8))),
+        ]
+        signature = {
+            "provider": "sphysics",
+            "worker": "geometry_alignment.v1",
+            "surface_cache_key": self._task_key(fusion),
+            "mhr_refine_cache_key": self._task_key(refine),
+            "pose_cache_key": self._task_key(pose),
+            "settings": {
+                "pose_score_threshold": float(spec.get("pose_score_threshold", 0.20)),
+                "sample_radius": int(spec.get("sample_radius", 3)),
+                "irls_iters": int(spec.get("irls_iters", 8)),
+            },
+        }
+        return [Task(
+            name="fusion.geometry_alignment",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["geometry_alignment.npz", "geometry_alignment.json"],
             signature=signature,
         )]
 

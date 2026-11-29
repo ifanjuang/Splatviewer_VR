@@ -33,6 +33,9 @@ Implemented:
 - SAM 3D Body worker using the Sapiens foreground mask/bbox, so a second SAM2 segmentation pass is not required;
 - conservative MHR TorchScript refiner;
 - surface fusion worker producing a triangulated Pointmap mesh with source UVs, macro physical normals, semantic probabilities and per-vertex geometry confidence;
+- explicit Pointmap camera calibration from predicted XYZ↔source-pixel geometry;
+- robust MHR→Sapiens camera-space Sim(3) alignment using confidence-weighted MHR70/Pointmap correspondences, with semantic downweighting for clothing and IRLS outlier rejection;
+- aligned MHR body envelope and joints exported in Sapiens camera space with alignment quality flags;
 - semantic topology cuts to avoid welding incompatible high-confidence bodyparts at self-contact (for example hand-to-torso);
 - clothing/accessories intentionally kept as separate surface shells from body skin;
 - external-task slots for each Marigold modality;
@@ -80,3 +83,19 @@ Target hierarchy:
 The skeleton carries global articulated motion and prevents noodle-like limbs. Soft physics is a residual around that structure.
 
 For contact, the macro deformed surface normal determines inward/outward. Propagation into tissue follows the fitted core/skeleton influence field rather than blindly extruding along -normal.
+
+
+## MHR / Pointmap alignment
+
+The baker never assumes that SAM 3D Body/MHR and Sapiens Pointmap use exactly the same camera calibration.
+
+The alignment stage first fits a pinhole camera directly from the Pointmap relation:
+
+    u = fx * X/Z + cx
+    v = fy * Y/Z + cy
+
+It then samples Pointmap XYZ at confidence-weighted Sapiens MHR70 landmarks and robustly fits a proper 3D similarity transform from the refined MHR camera-space keypoints to Sapiens camera space.
+
+Skin/body semantic matches receive full weight. Clothing, socks and shoes are deliberately weak constraints, while semantically unrelated self-occlusion samples are nearly ignored. IRLS further suppresses remaining outliers.
+
+The output includes transformed MHR vertices/joints, camera intrinsics, residuals and quality flags. This alignment is structural; it does not inflate the body envelope to match outer clothing.
