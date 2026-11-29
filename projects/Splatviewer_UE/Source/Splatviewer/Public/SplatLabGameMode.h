@@ -12,6 +12,10 @@ public:
  virtual ~ASplatLabGameMode() override;
  virtual void StartPlay() override;
  virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+ bool TryGetPlacement(FTransform& Out,uint64& RequestId) const;
+ bool ApplyPlacement(const FTransform& Value);
 private:
+ FTransform Placement=FTransform::Identity;
+ bool bPlacementAvailable=false;
  TUniquePtr<FGuwinstonRenderer> Renderer;
 };
