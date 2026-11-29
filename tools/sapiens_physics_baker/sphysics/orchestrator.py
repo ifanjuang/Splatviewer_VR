@@ -45,6 +45,7 @@ class Baker:
         self.dense_worker_script = workers / "sapiens_dense.py"
         self.pose_worker_script = workers / "sapiens_pose.py"
         self.sam3d_worker_script = workers / "sam3d_body.py"
+        self.mhr_refine_worker_script = workers / "mhr_refine.py"
         self.manifest: dict[str, Any] = {
             "schema": ASSET_SCHEMA,
             "baker_version": __version__,
@@ -63,13 +64,19 @@ class Baker:
         dense = self._build_sapiens_dense_tasks()
         seg = next((t for t in dense if t.name == "sapiens.segmentation"), None)
 
+        pose_tasks = self._build_sapiens_pose_task(seg)
+        pose = pose_tasks[0] if pose_tasks else None
+        sam_tasks = self._build_sam3d_task(seg)
+        sam = sam_tasks[0] if sam_tasks else None
+        refine_tasks = self._build_mhr_refine_task(pose, sam)
+
         tasks: list[Task] = list(dense)
-        tasks.extend(self._build_sapiens_pose_task(seg))
-        tasks.extend(self._build_sam3d_task(seg))
+        tasks.extend(pose_tasks)
+        tasks.extend(sam_tasks)
+        tasks.extend(refine_tasks)
 
         for modality in ("depth", "normal", "albedo"):
             tasks.extend(self._build_external_task(f"marigold.{modality}", self.job.marigold.get(modality)))
-        tasks.extend(self._build_external_task("mhr.refine", self.job.raw.get("mhr_refine")))
         return tasks
 
     def _build_sapiens_dense_tasks(self) -> list[Task]:
@@ -209,7 +216,7 @@ class Baker:
 
         signature = {
             "provider": "sam3d_body",
-            "worker": "sam3d_body.v1",
+            "worker": "sam3d_body.v2",
             "checkpoint": lightweight_path_fingerprint(checkpoint),
             "mhr_path": lightweight_path_fingerprint(mhr_path),
             "segmentation_cache_key": seg_key,
@@ -223,6 +230,57 @@ class Baker:
             cwd=str(runtime.get("cwd") or repo),
             env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
             outputs=["mhr_init.npz", "mhr_init.json"],
+            signature=signature,
+        )]
+
+    def _build_mhr_refine_task(self, pose: Task | None, sam: Task | None) -> list[Task]:
+        spec = self.job.raw.get("mhr_refine") or {}
+        if not spec or spec.get("enabled", False) is False:
+            return []
+        if spec.get("command"):
+            return self._build_external_task("mhr.refine", spec)
+        if pose is None or sam is None:
+            raise ValueError("Built-in mhr_refine requires sapiens.pose and sam3d_body.initial_mhr")
+
+        sam_cfg = self.job.sam3d_body
+        runtime = spec.get("runtime") or sam_cfg.get("runtime") or {}
+        python = runtime.get("python")
+        mhr_model = spec.get("mhr_model") or sam_cfg.get("mhr_path")
+        if not python or not mhr_model:
+            raise ValueError("mhr_refine requires runtime.python and an MHR TorchScript model")
+
+        argv = [
+            str(python),
+            str(self.mhr_refine_worker_script),
+            "--mhr-model", str(mhr_model),
+            "--mhr-init", str(self._task_dir(sam) / "mhr_init.npz"),
+            "--pose-mhr70", str(self._task_dir(pose) / "pose_mhr70.json"),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--device", self.job.device,
+            "--steps", str(int(spec.get("steps", 80))),
+            "--lr", str(float(spec.get("lr", 0.02))),
+            "--score-threshold", str(float(spec.get("score_threshold", 0.25))),
+        ]
+        if spec.get("optimize_identity", False):
+            argv.append("--optimize-identity")
+
+        signature = {
+            "provider": "mhr",
+            "worker": "mhr_refine.v1",
+            "mhr_model": lightweight_path_fingerprint(mhr_model),
+            "sam3d_cache_key": self._task_key(sam),
+            "pose_cache_key": self._task_key(pose),
+            "steps": int(spec.get("steps", 80)),
+            "lr": float(spec.get("lr", 0.02)),
+            "score_threshold": float(spec.get("score_threshold", 0.25)),
+            "optimize_identity": bool(spec.get("optimize_identity", False)),
+        }
+        return [Task(
+            name="mhr.refine",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["mhr_final.npz", "mhr_final.json"],
             signature=signature,
         )]
 

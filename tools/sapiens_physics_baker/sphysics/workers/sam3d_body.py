@@ -149,6 +149,15 @@ def main() -> int:
         "bbox": np.asarray(out["bbox"]),
         "focal_length": np.asarray(out["focal_length"]),
     }
+
+    # The first 70 rows match the official MHR70 keypoint block. Saving only
+    # these rows is enough for the structural refiner and is much smaller than
+    # serializing the full 308 x (vertices+joints) matrix.
+    if hasattr(model, "head_pose") and hasattr(model.head_pose, "keypoint_mapping"):
+        arrays["keypoint_mapping70"] = (
+            model.head_pose.keypoint_mapping[:70].detach().float().cpu().numpy()
+        )
+
     for key in [
         "pred_keypoints_3d",
         "pred_keypoints_2d",
@@ -168,12 +177,17 @@ def main() -> int:
         if key in out:
             flatten_arrays(key, out[key], arrays, np)
 
+    required = ["shape_params", "expr_params", "mhr_model_params", "pred_cam_t", "keypoint_mapping70"]
+    missing = [key for key in required if key not in arrays]
+    if missing:
+        raise RuntimeError(f"SAM 3D Body output is missing MHR refinement fields: {missing}")
+
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(output_dir / "mhr_init.npz", **arrays)
 
     meta = {
-        "schema": "sphysics.mhr_init.v1",
+        "schema": "sphysics.mhr_init.v2",
         "source_size_hw": [int(image_h), int(image_w)],
         "bbox_xyxy": bboxes[0].astype(float).tolist(),
         "inference_type": args.inference_type,

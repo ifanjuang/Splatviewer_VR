@@ -13,36 +13,36 @@
     "tasks": {
       "segmentation": {
         "enabled": true,
-        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_seg/seg_1b.py",
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/seg/shutterstock_goliath/sapiens2_1b_seg_shutterstock_goliath-1024x768.py",
         "checkpoint": "Q:/AI/models/sapiens2/seg_1b.pth"
       },
       "matting": {
         "enabled": true,
-        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_matting/matting_1b.py",
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/matting/gss_p3m_metasim/sapiens2_1b_matting_gss_p3m_metasim-1024x768.py",
         "checkpoint": "Q:/AI/models/sapiens2/matting_1b.pth"
       },
       "pointmap": {
         "enabled": true,
-        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_pointmap/pointmap_1b.py",
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/pointmap/render_people/sapiens2_1b_pointmap_render_people-1024x768.py",
         "checkpoint": "Q:/AI/models/sapiens2/pointmap_1b.pth"
       },
       "normal": {
         "enabled": true,
-        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_normal/normal_1b.py",
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/normal/metasim_render_people/sapiens2_1b_normal_metasim_render_people-1024x768.py",
         "checkpoint": "Q:/AI/models/sapiens2/normal_1b.pth"
       }
     },
     "pose": {
       "enabled": true,
-      "config": "Q:/AI/sapiens2/sapiens/pose/configs/sapiens2_pose/pose_1b.py",
+      "config": "Q:/AI/sapiens2/sapiens/pose/configs/keypoints308/shutterstock_goliath_3po/sapiens2_1b_keypoints308_shutterstock_goliath_3po-1024x768.py",
       "checkpoint": "Q:/AI/models/sapiens2/pose_1b.pth"
     }
   },
   "sam3d_body": {
     "enabled": true,
     "repo": "Q:/AI/sam-3d-body",
-    "checkpoint": "Q:/AI/models/sam3d-body/model.ckpt",
-    "mhr_path": "Q:/AI/models/MHR/assets",
+    "checkpoint": "Q:/AI/sam-3d-body/checkpoints/sam-3d-body-dinov3/model.ckpt",
+    "mhr_path": "Q:/AI/sam-3d-body/checkpoints/sam-3d-body-dinov3/assets/mhr_model.pt",
     "inference_type": "full",
     "runtime": {
       "python": "Q:/AI/envs/sam3d-body/python.exe",
@@ -50,9 +50,11 @@
     }
   },
   "mhr_refine": {
-    "enabled": false,
-    "command": [],
-    "outputs": ["mhr_final.npz", "mhr_final.json"]
+    "enabled": true,
+    "steps": 80,
+    "lr": 0.02,
+    "score_threshold": 0.25,
+    "optimize_identity": false
   },
   "marigold": {
     "depth": {
