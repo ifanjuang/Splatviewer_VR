@@ -83,6 +83,10 @@
       "cwd": "Q:/AI/MHR"
     }
   },
+  "runtime_pack": {
+    "enabled": true,
+    "include_surface_semantics": true
+  },
   "marigold": {
     "repo": "Q:/AI/marigold-v2",
     "max_side": 1024,

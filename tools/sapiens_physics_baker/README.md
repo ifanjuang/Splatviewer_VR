@@ -141,3 +141,12 @@ Conventions:
 - Albedo: official inference path outputs sRGB, suitable for an Unreal BaseColor texture flagged sRGB.
 
 Each modality runs as its own disposable process and is cached separately.
+
+
+## Native runtime package
+
+After the physics proxy is complete, runtime.pack converts selected cached NPZ arrays into one native `.sphys` container.
+
+The container is little-endian, uncompressed and 64-byte aligned. A JSON manifest at the end records every chunk's dtype, shape and byte offset. Unreal therefore does not need NumPy or a ZIP/NPZ parser.
+
+The top-level baker manifest exposes the resulting path as `runtime_asset`. The source high-resolution image is referenced by absolute path + SHA256 for now; render textures will be finalized separately from the mechanics.

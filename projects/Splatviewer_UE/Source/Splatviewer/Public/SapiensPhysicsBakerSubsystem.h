@@ -89,6 +89,9 @@ struct FSapiensPhysicsBakerStatus
     FString ManifestPath;
 
     UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
+    FString RuntimeAssetPath;
+
+    UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
     FString Error;
 
     UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
