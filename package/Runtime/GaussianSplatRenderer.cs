@@ -316,6 +316,8 @@ namespace GaussianSplatting.Runtime
         bool m_HasLastSortPose;
         Vector3 m_LastSortCamPosition;
         Vector3 m_LastSortCamForward;
+        Matrix4x4 m_LastSortObjectToWorld;
+        Camera m_LastSortCamera;
         GaussianSplatAsset m_PrevAsset;
         Hash128 m_PrevHash;
         bool m_Registered;
@@ -412,6 +414,9 @@ namespace GaussianSplatting.Runtime
 
         void CreateResourcesForAsset()
         {
+            // Newly allocated sort keys have no valid depth ordering.
+            m_HasLastSortPose = false;
+            m_FramesSinceLastSort = 0;
             if (!HasValidAsset)
                 return;
 
@@ -627,6 +632,11 @@ namespace GaussianSplatting.Runtime
 
         internal bool ShouldSort(Camera cam)
         {
+            // The sort buffers are shared across cameras and depend on the model transform.
+            if (!m_HasLastSortPose || m_LastSortCamera != cam ||
+                !m_LastSortObjectToWorld.Equals(transform.localToWorldMatrix))
+                return true;
+
             switch (m_SortMode)
             {
                 case SortMode.Once:
@@ -653,6 +663,8 @@ namespace GaussianSplatting.Runtime
             m_HasLastSortPose = true;
             m_LastSortCamPosition = cam.transform.position;
             m_LastSortCamForward = cam.transform.forward;
+            m_LastSortObjectToWorld = transform.localToWorldMatrix;
+            m_LastSortCamera = cam;
             m_FramesSinceLastSort = 0;
         }
 
