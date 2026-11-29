@@ -1,13 +1,25 @@
 #pragma once
 #include "CoreMinimal.h"
 
-enum class ESplatLoadState : uint8 { Idle, Loading, Ready, Failed, Unloading, Cancelled };
+enum class ESplatLoadState : uint8 { Idle, Loading, Ready, Failed, Unloading, Cancelled, Submitted };
 enum class ESplatLoadPhase : uint8 { None, Reading, Decoding, Preparing, Uploading, Releasing };
+enum class ESplatDeformationState : uint8 { Unsupported, Unavailable, Preparing, Ready, Releasing, Failed };
+struct FSplatDeformationStatus {
+ ESplatDeformationState State=ESplatDeformationState::Unsupported;
+ uint64 RequestId=0;
+ uint64 BufferGeneration=0;
+ int64 SplatCount=-1;
+ FString Error;
+ bool IsUsable(uint64 ExpectedRequestId) const {
+  return State==ESplatDeformationState::Ready && RequestId==ExpectedRequestId && BufferGeneration!=0 && SplatCount>0;
+ }
+};
 struct FSplatRendererCapabilities {
  TArray<FString> Extensions;
  bool bAsyncLoad = false;
  bool bCancellation = false;
  bool bTemporalPlayback = false;
+ bool bDeformation = false;
 };
 struct FSplatLoadRequest {
  FString AbsolutePath;
@@ -40,5 +52,10 @@ public:
  virtual bool SetPlacement(const FTransform& Placement) = 0;
  virtual void Unload() = 0;
  virtual FSplatRendererStatus GetStatus() const = 0;
+ // Independent of load status. Ready means the backend has verified all required
+ // deformation resources and their lifetime for this generation.
+ virtual FSplatDeformationStatus GetDeformationStatus() const {
+  FSplatDeformationStatus D; D.RequestId=GetStatus().RequestId; return D;
+ }
  virtual void Shutdown() = 0;
 };
