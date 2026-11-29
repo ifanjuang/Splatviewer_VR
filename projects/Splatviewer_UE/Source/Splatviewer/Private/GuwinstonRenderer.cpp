@@ -46,6 +46,7 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  A->SetGaussianSplatAsset(Asset);
  Status.SplatCount=Asset->SplatCount;
  // Upstream exposes no GPU completion notification. Do not claim GPU readiness.
+ Status.State=ESplatLoadState::Submitted;
  Status.Phase=ESplatLoadPhase::Uploading;
  return true;
 #else
@@ -62,6 +63,7 @@ bool FGuwinstonRenderer::SetPlacement(const FTransform& Placement) {
 void FGuwinstonRenderer::Unload() {
  check(IsInGameThread());
  if (Actor.IsValid()) { Actor->Destroy(); Actor.Reset(); ReleaseFence.BeginFence(); }
+ ++Status.RequestId; // invalidate all previous resource generations immediately
  Status.State=ESplatLoadState::Unloading;
  Status.Phase=ESplatLoadPhase::Releasing;
  Status.SplatCount=-1;
