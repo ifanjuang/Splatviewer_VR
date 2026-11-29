@@ -1106,15 +1106,22 @@ public class RuntimeSplatLoader : MonoBehaviour
 
         Array.Sort(keys, indices);
 
-        // In-place cycle permutation — avoids allocating a full SplatData[N] copy
+        // Sorted indices map destination to source. Follow each cycle in that
+        // direction, keeping the complete splat together and using one temporary.
         for (int i = 0; i < splats.Length; i++)
         {
-            while (indices[i] != i)
+            if (indices[i] == i) continue;
+            SplatData saved = splats[i];
+            int current = i;
+            while (indices[current] != i)
             {
-                int target = indices[i];
-                (splats[i], splats[target]) = (splats[target], splats[i]);
-                (indices[i], indices[target]) = (indices[target], target);
+                int next = indices[current];
+                splats[current] = splats[next];
+                indices[current] = current;
+                current = next;
             }
+            splats[current] = saved;
+            indices[current] = current;
         }
     }
 
