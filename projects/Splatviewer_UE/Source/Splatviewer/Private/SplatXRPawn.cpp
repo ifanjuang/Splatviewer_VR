@@ -38,14 +38,20 @@ void ASplatXRPawn::SetupPlayerInputComponent(UInputComponent* Input) {
 }
 void ASplatXRPawn::Tick(float Dt) {
  Super::Tick(Dt);
- if (!IsLocallyControlled()) return;
+ if (!IsLocallyControlled() || bLocomotionBlocked) return;
  Dt=FMath::Clamp(Dt,0.0f,0.05f);
  const FRotator Yaw(0,Camera->GetComponentRotation().Yaw,0);
- const FVector2D Stick=FVector2D(ForwardAxis,RightAxis).GetClampedToMaxSize(1.0);
- const FVector Delta=Yaw.RotateVector(FVector(Stick.X,Stick.Y,0))*MoveSpeedCm*Dt+FVector(0,0,VerticalAxis*VerticalSpeedCm*Dt);
+ const auto Dead=[this](float V){return FMath::Abs(V)>StickDeadzone ? V : 0.0f;};
+ const FVector2D Stick(Dead(ForwardAxis),Dead(RightAxis));
+ const FVector Delta=Yaw.RotateVector(FVector(Stick.X,Stick.Y,0))*MoveSpeedCm*Dt+FVector(0,0,Dead(VerticalAxis)*VerticalSpeedCm*Dt);
  AddActorWorldOffset(Delta);
  // Rotate around the tracked head, not the room origin.
  const FVector Pivot=Camera->GetComponentLocation();
- AddActorWorldRotation(FRotator(0,TurnAxis*TurnSpeedDegrees*Dt,0));
+ float Angle=0;
+ if (bSnapTurn) {
+  if (FMath::Abs(TurnAxis)>0.7f && bSnapReady) { Angle=FMath::Sign(TurnAxis)*SnapAngle; bSnapReady=false; }
+  else if (FMath::Abs(TurnAxis)<0.3f) bSnapReady=true;
+ } else Angle=Dead(TurnAxis)*TurnSpeedDegrees*Dt;
+ AddActorWorldRotation(FRotator(0,Angle,0));
  AddActorWorldOffset(Pivot-Camera->GetComponentLocation());
 }
