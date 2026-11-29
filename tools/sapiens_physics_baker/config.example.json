@@ -38,6 +38,14 @@
       "checkpoint": "Q:/AI/models/sapiens2/pose_1b.pth"
     }
   },
+  "surface_fusion": {
+    "enabled": true,
+    "foreground_prob_threshold": 0.2,
+    "alpha_threshold": 0.05,
+    "semantic_cut_confidence": 0.7,
+    "edge_multiplier": 8.0,
+    "normal_cut_degrees": 80.0
+  },
   "sam3d_body": {
     "enabled": true,
     "repo": "Q:/AI/sam-3d-body",

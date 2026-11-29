@@ -46,6 +46,7 @@ class Baker:
         self.pose_worker_script = workers / "sapiens_pose.py"
         self.sam3d_worker_script = workers / "sam3d_body.py"
         self.mhr_refine_worker_script = workers / "mhr_refine.py"
+        self.surface_fusion_worker_script = workers / "surface_fusion.py"
         self.manifest: dict[str, Any] = {
             "schema": ASSET_SCHEMA,
             "baker_version": __version__,
@@ -62,16 +63,24 @@ class Baker:
 
     def build_tasks(self) -> list[Task]:
         dense = self._build_sapiens_dense_tasks()
-        seg = next((t for t in dense if t.name == "sapiens.segmentation"), None)
+        by_name = {t.name: t for t in dense}
+        seg = by_name.get("sapiens.segmentation")
+        matting = by_name.get("sapiens.matting")
+        pointmap = by_name.get("sapiens.pointmap")
+        normal = by_name.get("sapiens.normal")
 
         pose_tasks = self._build_sapiens_pose_task(seg)
         pose = pose_tasks[0] if pose_tasks else None
+
+        fusion_tasks = self._build_surface_fusion_task(seg, matting, pointmap, normal)
+
         sam_tasks = self._build_sam3d_task(seg)
         sam = sam_tasks[0] if sam_tasks else None
         refine_tasks = self._build_mhr_refine_task(pose, sam)
 
         tasks: list[Task] = list(dense)
         tasks.extend(pose_tasks)
+        tasks.extend(fusion_tasks)
         tasks.extend(sam_tasks)
         tasks.extend(refine_tasks)
 
@@ -175,6 +184,63 @@ class Baker:
             cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
             env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
             outputs=["pose308.json", "pose_mhr70.json"],
+            signature=signature,
+        )]
+
+    def _build_surface_fusion_task(self, seg: Task | None, matting: Task | None, pointmap: Task | None, normal: Task | None) -> list[Task]:
+        spec = self.job.raw.get("surface_fusion") or {}
+        if spec.get("enabled", True) is False:
+            return []
+        if pointmap is None or seg is None:
+            emit("task_unavailable", task="fusion.surface", reason="requires sapiens.pointmap and sapiens.segmentation")
+            return []
+
+        sapiens_runtime = self.job.sapiens.get("runtime") or {}
+        runtime = spec.get("runtime") or sapiens_runtime
+        python = str(runtime.get("python") or sys.executable)
+
+        argv = [
+            python,
+            str(self.surface_fusion_worker_script),
+            "--pointmap", str(self._task_dir(pointmap) / "pointmap.npz"),
+            "--segmentation", str(self._task_dir(seg) / "segmentation.npz"),
+            "--labels", str(self._task_dir(seg) / "segmentation_labels.npy"),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--foreground-prob-threshold", str(float(spec.get("foreground_prob_threshold", 0.20))),
+            "--alpha-threshold", str(float(spec.get("alpha_threshold", 0.05))),
+            "--semantic-cut-confidence", str(float(spec.get("semantic_cut_confidence", 0.70))),
+            "--edge-multiplier", str(float(spec.get("edge_multiplier", 8.0))),
+            "--normal-cut-degrees", str(float(spec.get("normal_cut_degrees", 80.0))),
+        ]
+        deps = {
+            "pointmap": self._task_key(pointmap),
+            "segmentation": self._task_key(seg),
+        }
+        if normal is not None:
+            argv += ["--normal", str(self._task_dir(normal) / "normal.npz")]
+            deps["normal"] = self._task_key(normal)
+        if matting is not None:
+            argv += ["--matting", str(self._task_dir(matting) / "matting.npz")]
+            deps["matting"] = self._task_key(matting)
+
+        signature = {
+            "provider": "sphysics",
+            "worker": "surface_fusion.v1",
+            "dependencies": deps,
+            "settings": {
+                "foreground_prob_threshold": float(spec.get("foreground_prob_threshold", 0.20)),
+                "alpha_threshold": float(spec.get("alpha_threshold", 0.05)),
+                "semantic_cut_confidence": float(spec.get("semantic_cut_confidence", 0.70)),
+                "edge_multiplier": float(spec.get("edge_multiplier", 8.0)),
+                "normal_cut_degrees": float(spec.get("normal_cut_degrees", 80.0)),
+            },
+        }
+        return [Task(
+            name="fusion.surface",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["surface_mesh.npz", "surface_mesh_meta.json"],
             signature=signature,
         )]
 
