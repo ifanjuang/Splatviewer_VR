@@ -13,10 +13,16 @@ public:
  virtual void BeginPlay() override;
  virtual void Tick(float DeltaSeconds) override;
  virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
- UPROPERTY(EditAnywhere, Category="Locomotion") float MoveSpeedCm=150.0f;
- UPROPERTY(EditAnywhere, Category="Locomotion") float TurnSpeedDegrees=60.0f;
- UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=100.0f;
+ UPROPERTY(EditAnywhere, Category="Locomotion") float MoveSpeedCm=250.0f;
+ UPROPERTY(EditAnywhere, Category="Locomotion") float TurnSpeedDegrees=90.0f;
+ UPROPERTY(EditAnywhere, Category="Locomotion") float SnapAngle=45.0f;
+ UPROPERTY(EditAnywhere, Category="Locomotion") bool bSnapTurn=true;
+ UPROPERTY(EditAnywhere, Category="Locomotion") float StickDeadzone=0.2f;
+ void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; };
+ UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
 private:
+ bool bSnapReady=true;
+ bool bLocomotionBlocked=false;
  float ForwardAxis=0, RightAxis=0, TurnAxis=0, VerticalAxis=0;
  void Forward(float V) { ForwardAxis=V; }
  void Right(float V) { RightAxis=V; }
