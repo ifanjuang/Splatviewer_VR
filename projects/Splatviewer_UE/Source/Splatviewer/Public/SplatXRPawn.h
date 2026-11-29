@@ -21,6 +21,8 @@ public:
  UPROPERTY(EditAnywhere, Category="Locomotion") float StickDeadzone=0.2f;
  void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; };
  UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
+ UPROPERTY(EditAnywhere, Category="Manipulation", meta=(ClampMin="0.05",ClampMax="1.0")) float GrabPrecisionGain=1.0f;
+ UPROPERTY(EditAnywhere, Category="Manipulation") bool bAdaptiveGrabRotation=true;
 private:
  FSpatialInteraction Interaction;
  uint64 ActiveRequestId=0;
