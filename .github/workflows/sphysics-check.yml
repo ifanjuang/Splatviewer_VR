@@ -1,0 +1,54 @@
+name: SPhysics checks
+
+on:
+  push:
+    branches:
+      - dev/sapiens-physics-baker
+    paths:
+      - "tools/sapiens_physics_baker/**"
+      - ".github/workflows/sphysics-check.yml"
+  pull_request:
+    paths:
+      - "tools/sapiens_physics_baker/**"
+
+jobs:
+  python-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compile baker Python
+        run: python -m compileall -q tools/sapiens_physics_baker/sphysics
+
+      - name: Validate lightweight core and example config
+        env:
+          PYTHONPATH: tools/sapiens_physics_baker
+        run: |
+          python - <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          from sphysics.cache import cache_key
+          from sphysics.orchestrator import _expand_token, _safe_name
+          from sphysics.workers.runtime_pack import HEADER_STRUCT, HEADER_SIZE
+
+          assert HEADER_STRUCT.size == HEADER_SIZE == 64
+          assert cache_key("abc", "x", {"b": 2, "a": 1}) == cache_key(
+              "abc", "x", {"a": 1, "b": 2}
+          )
+          assert _safe_name("a/b:c") == "a_b_c"
+          assert "torch" not in sys.modules, "orchestrator imported torch"
+          assert "numpy" not in sys.modules, "orchestrator imported numpy"
+
+          config = Path("tools/sapiens_physics_baker/config.example.json")
+          data = json.loads(config.read_text(encoding="utf-8"))
+          assert data["schema"] == "sphysics.job.v1"
+          assert data["runtime_pack"]["enabled"] is True
+
+          print("SPhysics lightweight checks passed")
+          PY
