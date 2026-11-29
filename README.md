@@ -34,6 +34,8 @@ https://github.com/user-attachments/assets/4665c9fa-1f44-4b2c-a258-9eb19ebe854e
 - Full desktop mode when running without a headset.
 - Fullscreen windowed startup for desktop and VR mirror view.
 
+Quest standalone: place splat files in the application's `files/Splats` directory (see Android storage settings).
+
 ## Controls
 
 ### VR
