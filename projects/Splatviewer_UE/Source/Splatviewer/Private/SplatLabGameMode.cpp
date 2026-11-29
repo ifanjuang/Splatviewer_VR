@@ -21,11 +21,22 @@ void ASplatLabGameMode::StartPlay() {
   if (!Renderer->BeginLoad(Request)) {
    UE_LOG(LogTemp,Error,TEXT("Splat lab load failed: %s"),*Renderer->GetStatus().Error);
   } else {
+   Placement=Request.Placement; bPlacementAvailable=true;
    UE_LOG(LogTemp,Display,TEXT("Splat lab import accepted; GPU readiness not verified"));
   }
  }
 }
 void ASplatLabGameMode::EndPlay(const EEndPlayReason::Type Reason) {
+ bPlacementAvailable=false;
  if (Renderer) { Renderer->Shutdown(); Renderer.Reset(); }
  Super::EndPlay(Reason);
+}
+
+bool ASplatLabGameMode::TryGetPlacement(FTransform& Out,uint64& RequestId) const {
+ if (!Renderer || !bPlacementAvailable) return false;
+ Out=Placement; RequestId=Renderer->GetStatus().RequestId; return true;
+}
+bool ASplatLabGameMode::ApplyPlacement(const FTransform& Value) {
+ if (!Renderer || !bPlacementAvailable || Value.ContainsNaN() || !Renderer->SetPlacement(Value)) return false;
+ Placement=Value; return true;
 }
