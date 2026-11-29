@@ -24,6 +24,9 @@ jobs:
       - name: Compile baker Python
         run: python -m compileall -q tools/sapiens_physics_baker/sphysics
 
+      - name: Install runtime-format test dependency
+        run: python -m pip install --disable-pip-version-check "numpy>=2,<3"
+
       - name: Validate lightweight core and example config
         env:
           PYTHONPATH: tools/sapiens_physics_baker
@@ -51,4 +54,106 @@ jobs:
           assert data["runtime_pack"]["enabled"] is True
 
           print("SPhysics lightweight checks passed")
+          PY
+
+
+      - name: Smoke-test native runtime container
+        env:
+          PYTHONPATH: tools/sapiens_physics_baker
+        run: |
+          python - <<'PY'
+          import json
+          import struct
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          import numpy as np
+
+          root = Path(tempfile.mkdtemp(prefix="sphysics-runtime-"))
+          physics = root / "physics.npz"
+          surface = root / "surface.npz"
+          alignment = root / "alignment.npz"
+
+          np.savez_compressed(
+              physics,
+              body_surface=np.array([[0, 0, 1], [1, 0, 1]], dtype=np.float32),
+              joint_positions=np.array([[0, 0, 1]], dtype=np.float32),
+              joint_parent=np.array([-1], dtype=np.int32),
+              joint_structural_mask=np.array([1], dtype=np.uint8),
+          )
+          np.savez_compressed(
+              surface,
+              vertices=np.array([[0, 0, 1], [1, 0, 1], [0, 1, 1]], dtype=np.float32),
+              faces=np.array([[0, 1, 2]], dtype=np.int32),
+              uv_source_top_left=np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32),
+              normal_phys=np.array([[0, 0, -1]] * 3, dtype=np.float16),
+              geometry_confidence=np.ones(3, dtype=np.float16),
+              semantic_label=np.array([22, 22, 22], dtype=np.uint8),
+              alpha=np.ones(3, dtype=np.float16),
+              semantic_entropy=np.zeros(3, dtype=np.float16),
+          )
+          np.savez_compressed(
+              alignment,
+              pointmap_intrinsics=np.eye(3, dtype=np.float64),
+              source_size_hw=np.array([100, 200], dtype=np.int32),
+              scale=np.array([1.0], dtype=np.float64),
+              rotation=np.eye(3, dtype=np.float64),
+              translation=np.zeros(3, dtype=np.float64),
+          )
+
+          for name, payload in (
+              ("physics.json", {"joint_names": ["root"]}),
+              ("surface.json", {"raster_size_hw": [10, 20]}),
+              ("alignment.json", {"quality": "ok"}),
+          ):
+              (root / name).write_text(json.dumps(payload), encoding="utf-8")
+
+          source = root / "source.jpg"
+          source.write_bytes(b"synthetic-source")
+
+          out = root / "out"
+          worker = Path("tools/sapiens_physics_baker/sphysics/workers/runtime_pack.py")
+          subprocess.check_call([
+              sys.executable,
+              str(worker),
+              "--physics", str(physics),
+              "--physics-meta", str(root / "physics.json"),
+              "--surface", str(surface),
+              "--surface-meta", str(root / "surface.json"),
+              "--alignment", str(alignment),
+              "--alignment-meta", str(root / "alignment.json"),
+              "--source-image", str(source),
+              "--source-sha256", "0" * 64,
+              "--output-dir", str(out),
+          ])
+
+          data = (out / "asset.sphys").read_bytes()
+          header = struct.Struct("<8sIIQQQQ16s")
+          magic, version, endian, file_size, manifest_offset, manifest_size, data_offset, _ = header.unpack_from(data, 0)
+
+          assert magic == b"SPHYS001"
+          assert version == 1
+          assert endian == 0x01020304
+          assert file_size == len(data)
+          assert data_offset == 64
+
+          manifest = json.loads(
+              data[manifest_offset:manifest_offset + manifest_size].decode("utf-8")
+          )
+          assert manifest["schema"] == "sphysics.runtime.v1"
+
+          names = set()
+          for chunk in manifest["chunks"]:
+              assert chunk["name"] not in names
+              names.add(chunk["name"])
+              assert chunk["offset"] % 64 == 0
+              assert chunk["offset"] >= data_offset
+              assert chunk["offset"] + chunk["nbytes"] <= manifest_offset
+
+          assert "physics.body_surface" in names
+          assert "surface.vertices" in names
+          assert "alignment.source_size_hw" in names
+          print("Synthetic .sphys smoke test passed")
           PY
