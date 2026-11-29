@@ -33,14 +33,21 @@
       }
     },
     "pose": {
-      "enabled": false,
-      "command": []
+      "enabled": true,
+      "config": "Q:/AI/sapiens2/sapiens/pose/configs/sapiens2_pose/pose_1b.py",
+      "checkpoint": "Q:/AI/models/sapiens2/pose_1b.pth"
     }
   },
   "sam3d_body": {
-    "enabled": false,
-    "command": [],
-    "outputs": ["mhr_init.npz", "mhr_init.json"]
+    "enabled": true,
+    "repo": "Q:/AI/sam-3d-body",
+    "checkpoint": "Q:/AI/models/sam3d-body/model.ckpt",
+    "mhr_path": "Q:/AI/models/MHR/assets",
+    "inference_type": "full",
+    "runtime": {
+      "python": "Q:/AI/envs/sam3d-body/python.exe",
+      "cwd": "Q:/AI/sam-3d-body"
+    }
   },
   "mhr_refine": {
     "enabled": false,

@@ -41,7 +41,10 @@ class Baker:
         self.source_sha = sha256_file(job.image.resolve())
         self.root = job.output_dir.resolve()
         self.cache_root = self.root / "cache"
-        self.worker_script = Path(__file__).with_name("workers") / "sapiens_dense.py"
+        workers = Path(__file__).with_name("workers")
+        self.dense_worker_script = workers / "sapiens_dense.py"
+        self.pose_worker_script = workers / "sapiens_pose.py"
+        self.sam3d_worker_script = workers / "sam3d_body.py"
         self.manifest: dict[str, Any] = {
             "schema": ASSET_SCHEMA,
             "baker_version": __version__,
@@ -57,10 +60,13 @@ class Baker:
         }
 
     def build_tasks(self) -> list[Task]:
-        tasks: list[Task] = []
-        tasks.extend(self._build_sapiens_dense_tasks())
-        tasks.extend(self._build_external_task("sapiens.pose", self.job.sapiens.get("pose")))
-        tasks.extend(self._build_external_task("sam3d_body.initial_mhr", self.job.sam3d_body))
+        dense = self._build_sapiens_dense_tasks()
+        seg = next((t for t in dense if t.name == "sapiens.segmentation"), None)
+
+        tasks: list[Task] = list(dense)
+        tasks.extend(self._build_sapiens_pose_task(seg))
+        tasks.extend(self._build_sam3d_task(seg))
+
         for modality in ("depth", "normal", "albedo"):
             tasks.extend(self._build_external_task(f"marigold.{modality}", self.job.marigold.get(modality)))
         tasks.extend(self._build_external_task("mhr.refine", self.job.raw.get("mhr_refine")))
@@ -86,7 +92,7 @@ class Baker:
                 raise ValueError(f"sapiens.tasks.{name} requires config and checkpoint")
             argv = [
                 python,
-                str(self.worker_script),
+                str(self.dense_worker_script),
                 "--task", name,
                 "--config", str(config),
                 "--checkpoint", str(checkpoint),
@@ -115,6 +121,111 @@ class Baker:
             ))
         return result
 
+    def _build_sapiens_pose_task(self, seg: Task | None) -> list[Task]:
+        cfg = self.job.sapiens
+        spec = cfg.get("pose") or {}
+        if not spec or spec.get("enabled", False) is False:
+            return []
+        if spec.get("command"):
+            return self._build_external_task("sapiens.pose", spec)
+
+        config = spec.get("config")
+        checkpoint = spec.get("checkpoint")
+        if not config or not checkpoint:
+            raise ValueError("sapiens.pose requires config and checkpoint")
+
+        runtime = spec.get("runtime") or cfg.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        repo = cfg.get("repo")
+        argv = [
+            python,
+            str(self.pose_worker_script),
+            "--config", str(config),
+            "--checkpoint", str(checkpoint),
+            "--input", str(self.job.image.resolve()),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--device", self.job.device,
+        ]
+        seg_key = None
+        if seg is not None:
+            seg_dir = self._task_dir(seg)
+            argv += ["--mask-labels", str(seg_dir / "segmentation_labels.npy")]
+            seg_key = self._task_key(seg)
+        if repo:
+            argv += ["--sapiens-repo", str(repo)]
+
+        signature = {
+            "provider": "sapiens2",
+            "worker": "sapiens_pose.v1",
+            "config": lightweight_path_fingerprint(config),
+            "checkpoint": lightweight_path_fingerprint(checkpoint),
+            "segmentation_cache_key": seg_key,
+            "mhr70_rule": "goliath308[:70]",
+        }
+        return [Task(
+            name="sapiens.pose",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["pose308.json", "pose_mhr70.json"],
+            signature=signature,
+        )]
+
+    def _build_sam3d_task(self, seg: Task | None) -> list[Task]:
+        spec = self.job.sam3d_body
+        if not spec or spec.get("enabled", False) is False:
+            return []
+        if spec.get("command"):
+            return self._build_external_task("sam3d_body.initial_mhr", spec)
+
+        repo = spec.get("repo")
+        checkpoint = spec.get("checkpoint")
+        mhr_path = spec.get("mhr_path")
+        runtime = spec.get("runtime") or {}
+        python = runtime.get("python")
+        if not all([repo, checkpoint, mhr_path, python]):
+            raise ValueError("sam3d_body requires repo, checkpoint, mhr_path and runtime.python")
+
+        argv = [
+            str(python),
+            str(self.sam3d_worker_script),
+            "--repo", str(repo),
+            "--checkpoint", str(checkpoint),
+            "--mhr-path", str(mhr_path),
+            "--input", str(self.job.image.resolve()),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--device", self.job.device,
+            "--inference-type", str(spec.get("inference_type", "full")),
+        ]
+        seg_key = None
+        if seg is not None:
+            seg_dir = self._task_dir(seg)
+            argv += ["--mask-labels", str(seg_dir / "segmentation_labels.npy")]
+            seg_key = self._task_key(seg)
+        if spec.get("fov_name"):
+            argv += ["--fov-name", str(spec["fov_name"])]
+        if spec.get("fov_path"):
+            argv += ["--fov-path", str(spec["fov_path"])]
+
+        signature = {
+            "provider": "sam3d_body",
+            "worker": "sam3d_body.v1",
+            "checkpoint": lightweight_path_fingerprint(checkpoint),
+            "mhr_path": lightweight_path_fingerprint(mhr_path),
+            "segmentation_cache_key": seg_key,
+            "inference_type": spec.get("inference_type", "full"),
+            "fov_name": spec.get("fov_name"),
+            "fov_path": lightweight_path_fingerprint(spec.get("fov_path")),
+        }
+        return [Task(
+            name="sam3d_body.initial_mhr",
+            argv=argv,
+            cwd=str(runtime.get("cwd") or repo),
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["mhr_init.npz", "mhr_init.json"],
+            signature=signature,
+        )]
+
     def _build_external_task(self, name: str, spec: Any) -> list[Task]:
         if not spec or spec.get("enabled", False) is False:
             return []
@@ -142,6 +253,12 @@ class Baker:
             signature=signature,
         )]
 
+    def _task_key(self, task: Task) -> str:
+        return cache_key(self.source_sha, task.name, task.signature)
+
+    def _task_dir(self, task: Task) -> Path:
+        return self.cache_root / _safe_name(task.name) / self._task_key(task)
+
     def run(self) -> dict[str, Any]:
         self.root.mkdir(parents=True, exist_ok=True)
         self.cache_root.mkdir(parents=True, exist_ok=True)
@@ -158,8 +275,8 @@ class Baker:
         return self.manifest
 
     def _run_task(self, task: Task) -> None:
-        key = cache_key(self.source_sha, task.name, task.signature)
-        task_dir = self.cache_root / _safe_name(task.name) / key
+        key = self._task_key(task)
+        task_dir = self._task_dir(task)
         marker = task_dir / "task_done.json"
 
         record: dict[str, Any] = {

@@ -28,15 +28,18 @@ Implemented:
 - segmentation probabilities + entropy, not just argmax labels;
 - full Pointmap XYZ storage, not only depth;
 - native/unpadded raster storage with source-UV metadata;
-- generic external-task slots for Pose, SAM 3D Body, MHR refinement and each Marigold modality;
+- Sapiens Pose 308 worker using the already-computed Sapiens foreground bbox instead of loading DETR;
+- direct MHR70 prompt export: official Goliath-308 keypoints 0..69 are the MHR70 block used by SAM 3D Body;
+- SAM 3D Body worker using the Sapiens foreground mask/bbox, so a second SAM2 segmentation pass is not required;
+- SAM 3D Body output stored as MHR initialization, with predicted global rotations marked advisory until MHR refinement recomputes final transforms;
+- generic external-task slots for MHR refinement and each Marigold modality;
 - dry-run mode.
 
 Next:
-- Sapiens Pose 308 worker and Sapiens308 -> MHR prompting map;
-- SAM 3D Body/MHR initializer adapter;
-- differentiable MHR refinement against pointmap/skin-visible regions/silhouette;
-- cross-head geometry confidence;
+- differentiable MHR refinement against Sapiens pointmap, pose, silhouette and skin-visible semantic regions;
+- cross-head pointmap/normal geometry confidence;
 - mesh generation and skeleton/core influence field;
+- Marigold V2 native adapters;
 - UE process bridge and asset loader.
 
 ## Running
@@ -54,7 +57,7 @@ Run:
 
     sphysics-bake my_job.json
 
-The configured Sapiens Python environment is used only for the Sapiens worker subprocesses.
+Each provider may use a different Python environment. The main process remains ML-free.
 
 ## UE protocol
 
@@ -86,6 +89,8 @@ Typical events:
         sapiens.matting/<cache-key>/
         sapiens.pointmap/<cache-key>/
         sapiens.normal/<cache-key>/
+        sapiens.pose/<cache-key>/
+        sam3d_body.initial_mhr/<cache-key>/
 
 The manifest records exactly which model/task produced each cached result.
 
@@ -93,15 +98,23 @@ The manifest records exactly which model/task produced each cached result.
 
 Do not fuse raw tensors by matching their pixel indices.
 
-Sapiens tasks use different preprocessing. Each worker therefore removes padding where relevant and stores a metadata file describing a raster that spans source-normalized UV [0,1] x [0,1]. Fusion samples all modalities in that common image space.
+Sapiens tasks use different preprocessing. Each dense worker therefore removes padding where relevant and stores metadata for a raster spanning source-normalized UV [0,1] x [0,1]. Fusion samples all modalities in that common image space.
 
 This also keeps a 4K source image as a 4K render texture without unnecessarily expanding 1K semantic probabilities or pointmaps to 4K.
+
+## Pose/MHR rule
+
+The official Sapiens2 keypoint308 metadata uses the Goliath ordering. Its first 70 keypoints are the same MHR70 semantic block used by SAM 3D Body. The baker therefore writes both:
+- pose308.json: all Sapiens keypoints;
+- pose_mhr70.json: keypoints 0..69 and their scores.
+
+SAM 3D Body remains an initializer. The final rig must be produced from refined MHR parameters and final joint transforms must be recomputed after refinement.
 
 ## GPU environments
 
 A dedicated environment per provider is expected.
 
-Sapiens2 can use its own Python environment. Marigold V2 may be launched through a separate Linux/WSL environment via its configured external command. SAM 3D Body can use another environment. None of those dependencies are imported by the UE process or by the baker orchestrator.
+Sapiens2 can use its own Python environment. SAM 3D Body can use its own Python environment. Marigold V2 may be launched through a separate Linux/WSL environment. None of those dependencies are imported by the UE process or by the baker orchestrator.
 
 ## Physics direction
 
@@ -115,4 +128,4 @@ Target hierarchy:
 
 The skeleton carries global articulated motion and prevents noodle-like limbs. Soft physics is a residual around that structure.
 
-For contact, the macro deformed surface normal determines inward/outward. Propagation into the tissue follows the fitted core/skeleton influence field rather than blindly extruding along -normal.
+For contact, the macro deformed surface normal determines inward/outward. Propagation into tissue follows the fitted core/skeleton influence field rather than blindly extruding along -normal.
