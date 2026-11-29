@@ -1,0 +1,57 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from . import JOB_SCHEMA
+
+
+class JobError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Job:
+    path: Path
+    raw: dict[str, Any]
+
+    @property
+    def image(self) -> Path:
+        return Path(self.raw["image"]).expanduser()
+
+    @property
+    def output_dir(self) -> Path:
+        return Path(self.raw["output_dir"]).expanduser()
+
+    @property
+    def device(self) -> str:
+        return str(self.raw.get("device", "cuda:0"))
+
+    @property
+    def sapiens(self) -> dict[str, Any]:
+        return dict(self.raw.get("sapiens") or {})
+
+    @property
+    def sam3d_body(self) -> dict[str, Any]:
+        return dict(self.raw.get("sam3d_body") or {})
+
+    @property
+    def marigold(self) -> dict[str, Any]:
+        return dict(self.raw.get("marigold") or {})
+
+
+def load_job(path: str | Path) -> Job:
+    p = Path(path).expanduser().resolve()
+    data = json.loads(p.read_text(encoding="utf-8"))
+    if data.get("schema") not in (None, JOB_SCHEMA):
+        raise JobError(f"Unsupported job schema: {data.get('schema')!r}")
+    if not data.get("image"):
+        raise JobError("job.image is required")
+    if not data.get("output_dir"):
+        raise JobError("job.output_dir is required")
+    image = Path(data["image"]).expanduser()
+    if not image.is_file():
+        raise JobError(f"Input image not found: {image}")
+    return Job(path=p, raw=data)

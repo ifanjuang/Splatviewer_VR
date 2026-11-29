@@ -1,0 +1,67 @@
+{
+  "schema": "sphysics.job.v1",
+  "image": "Q:/Inputs/person.jpg",
+  "output_dir": "Q:/Inputs/person_SPhysics",
+  "device": "cuda:0",
+  "sapiens": {
+    "enabled": true,
+    "repo": "Q:/AI/sapiens2",
+    "runtime": {
+      "python": "Q:/AI/envs/sapiens2/python.exe",
+      "cwd": "Q:/AI/sapiens2"
+    },
+    "tasks": {
+      "segmentation": {
+        "enabled": true,
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_seg/seg_1b.py",
+        "checkpoint": "Q:/AI/models/sapiens2/seg_1b.pth"
+      },
+      "matting": {
+        "enabled": true,
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_matting/matting_1b.py",
+        "checkpoint": "Q:/AI/models/sapiens2/matting_1b.pth"
+      },
+      "pointmap": {
+        "enabled": true,
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_pointmap/pointmap_1b.py",
+        "checkpoint": "Q:/AI/models/sapiens2/pointmap_1b.pth"
+      },
+      "normal": {
+        "enabled": true,
+        "config": "Q:/AI/sapiens2/sapiens/dense/configs/sapiens2_normal/normal_1b.py",
+        "checkpoint": "Q:/AI/models/sapiens2/normal_1b.pth"
+      }
+    },
+    "pose": {
+      "enabled": false,
+      "command": []
+    }
+  },
+  "sam3d_body": {
+    "enabled": false,
+    "command": [],
+    "outputs": ["mhr_init.npz", "mhr_init.json"]
+  },
+  "mhr_refine": {
+    "enabled": false,
+    "command": [],
+    "outputs": ["mhr_final.npz", "mhr_final.json"]
+  },
+  "marigold": {
+    "depth": {
+      "enabled": false,
+      "command": [],
+      "outputs": ["depth.npy", "meta.json"]
+    },
+    "normal": {
+      "enabled": false,
+      "command": [],
+      "outputs": ["normal.npy", "meta.json"]
+    },
+    "albedo": {
+      "enabled": false,
+      "command": [],
+      "outputs": ["albedo.npy", "meta.json"]
+    }
+  }
+}
