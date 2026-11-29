@@ -26,6 +26,8 @@ ASplatXRPawn::ASplatXRPawn() {
 }
 void ASplatXRPawn::BeginPlay() {
  Super::BeginPlay();
+ AddTickPrerequisiteComponent(LeftController);
+ AddTickPrerequisiteComponent(RightController);
  UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::Floor);
  UHeadMountedDisplayFunctionLibrary::SetWorldToMetersScale(this,100.0f);
 }
