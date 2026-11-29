@@ -980,7 +980,7 @@ public class RuntimeSplatLoader : MonoBehaviour
                     float sr = floatBuf[shIdx[j]];
                     float sg = floatBuf[shIdx[j + shPerChannel]];
                     float sb = floatBuf[shIdx[j + 2 * shPerChannel]];
-                    s.sh[j] = new float3(sr, sg, sb);
+                    s.sh[j] = GaussianUtils.MirrorSHCoefficientX(j, new float3(sr, sg, sb));
                 }
             }
         }
@@ -1099,11 +1099,11 @@ public class RuntimeSplatLoader : MonoBehaviour
                 for (int j = 0; j < shCoeffs && j < 15; j++)
                 {
                     int b = shBase + j * 3;
-                    s.sh[j] = new float3(
+                    s.sh[j] = GaussianUtils.MirrorSHCoefficientX(j, new float3(
                         (raw[b]     - 128f) / 128f,
                         (raw[b + 1] - 128f) / 128f,
                         (raw[b + 2] - 128f) / 128f
-                    );
+                    ));
                 }
             }
         }

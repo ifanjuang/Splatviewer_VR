@@ -32,6 +32,19 @@ namespace GaussianSplatting.Runtime
             return math.normalize(new float4(q.x, -q.y, -q.z, q.w));
         }
 
+        // SH array excludes DC. Match the real SH basis in GaussianSplatting.hlsl.
+        // Apply only when the position and covariance are reflected across X.
+        public static float3 MirrorSHCoefficientX(int index, float3 coefficient)
+        {
+            switch (index)
+            {
+                case 2: case 3: case 6: case 9: case 12: case 14:
+                    return -coefficient;
+                default:
+                    return coefficient;
+            }
+        }
+
         public static float SquareCentered01(float x)
         {
             x -= 0.5f;

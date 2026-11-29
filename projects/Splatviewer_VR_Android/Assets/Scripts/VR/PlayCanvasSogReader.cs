@@ -270,10 +270,10 @@ internal static class PlayCanvasSogReader
         {
             int centroidX = paletteX * shCoeffCount + coeff;
             Rgba32 centroidPixel = GetPixel(shCentroids, centroidX, paletteY, flipVertically);
-            sh[coeff] = new float3(
+            sh[coeff] = GaussianUtils.MirrorSHCoefficientX(coeff, new float3(
                 meta.shN.codebook[centroidPixel.r],
                 meta.shN.codebook[centroidPixel.g],
-                meta.shN.codebook[centroidPixel.b]);
+                meta.shN.codebook[centroidPixel.b]));
         }
         return sh;
     }

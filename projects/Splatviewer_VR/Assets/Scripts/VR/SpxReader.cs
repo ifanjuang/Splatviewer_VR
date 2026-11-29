@@ -430,7 +430,7 @@ internal static class SpxReader
             if (idx >= 0 && idx < palette.Length)
             {
                 for (int j = 0; j < 15 && j < palette[idx].Length; j++)
-                    splats[i].sh[j] = palette[idx][j];
+                    splats[i].sh[j] = GaussianUtils.MirrorSHCoefficientX(j, palette[idx][j]);
             }
             else
             {
