@@ -1,5 +1,6 @@
 #include "SplatLabGameMode.h"
 #include "GuwinstonRenderer.h"
+#include "SplatXRPawn.h"
 #include "GameFramework/DefaultPawn.h"
 #include "Engine/World.h"
 #include "Misc/CommandLine.h"
@@ -7,7 +8,7 @@
 #include "Misc/Paths.h"
 
 ASplatLabGameMode::ASplatLabGameMode() {
- DefaultPawnClass=ADefaultPawn::StaticClass();
+ DefaultPawnClass=FParse::Param(FCommandLine::Get(),TEXT("vr")) && !FParse::Param(FCommandLine::Get(),TEXT("desktop")) ? ASplatXRPawn::StaticClass() : ADefaultPawn::StaticClass();
 }
 ASplatLabGameMode::~ASplatLabGameMode() = default;
 void ASplatLabGameMode::StartPlay() {
