@@ -132,8 +132,11 @@ public class VRRig : MonoBehaviour
         Vector3 pivot = head.position;
         Vector3 lookDirection = Vector3.ProjectOnPlane(boundsCenterWorld - pivot, Vector3.up);
         Vector3 currentForward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
-        if (lookDirection.sqrMagnitude < 0.0001f || currentForward.sqrMagnitude < 0.0001f ||
-            !float.IsFinite(lookDirection.sqrMagnitude))
+        float targetLength = lookDirection.sqrMagnitude;
+        float forwardLength = currentForward.sqrMagnitude;
+        if (targetLength < 0.0001f || forwardLength < 0.0001f ||
+            float.IsNaN(targetLength) || float.IsInfinity(targetLength) ||
+            float.IsNaN(forwardLength) || float.IsInfinity(forwardLength))
             return;
 
         float yaw = Vector3.SignedAngle(currentForward, lookDirection, Vector3.up);
