@@ -44,7 +44,9 @@ Implemented:
 - clothing/hair/shoes retained as shell controllers rather than converted into body tissue;
 - semantic topology cuts to avoid welding incompatible high-confidence bodyparts at self-contact (for example hand-to-torso);
 - clothing/accessories intentionally kept as separate surface shells from body skin;
-- external-task slots for each Marigold modality;
+- native Marigold V2 adapters for independently optional Depth, Normal and Albedo;
+- aspect-preserving Marigold inference sizing (default max side 1024) rather than forced square stretching;
+- stable Marigold cache outputs and explicit modality conventions (affine-invariant depth, camera normals, sRGB albedo);
 - dry-run mode.
 
 Next:
@@ -123,3 +125,19 @@ To use this stage, install current MHR and download converted assets for the cho
     mhr-download-assets --lod 4
 
 Set physics_proxy.mhr_assets_dir to the resulting assets folder.
+
+
+## Optional Marigold V2 providers
+
+Depth, Normal and Albedo are independent tasks. They are disabled by default.
+
+The native adapter stages one image, invokes the official Marigold V2 scripts/infer.py inside the configured Marigold environment, then normalizes the output path into the baker cache.
+
+By default the longest image side is limited to 1024 pixels and the other dimension is scaled proportionally and rounded to a multiple of 16. Set max_side to 0 only when intentionally using the official native-resolution mode.
+
+Conventions:
+- Depth: affine-invariant log depth. Unknown scale and shift; never replace Sapiens Pointmap directly.
+- Normal: unit camera-space normals; optional detail/confidence expert.
+- Albedo: official inference path outputs sRGB, suitable for an Unreal BaseColor texture flagged sRGB.
+
+Each modality runs as its own disposable process and is cached separately.

@@ -84,20 +84,21 @@
     }
   },
   "marigold": {
+    "repo": "Q:/AI/marigold-v2",
+    "max_side": 1024,
+    "seed": 2025,
+    "runtime": {
+      "python": "Q:/AI/envs/marigold-v2/python.exe",
+      "cwd": "Q:/AI/marigold-v2"
+    },
     "depth": {
-      "enabled": false,
-      "command": [],
-      "outputs": ["depth.npy", "meta.json"]
+      "enabled": false
     },
     "normal": {
-      "enabled": false,
-      "command": [],
-      "outputs": ["normal.npy", "meta.json"]
+      "enabled": false
     },
     "albedo": {
-      "enabled": false,
-      "command": [],
-      "outputs": ["albedo.npy", "meta.json"]
+      "enabled": false
     }
   }
 }

@@ -46,7 +46,7 @@ class Baker:
         self.pose_worker_script = workers / "sapiens_pose.py"
         self.sam3d_worker_script = workers / "sam3d_body.py"
         self.mhr_refine_worker_script = workers / "mhr_refine.py"
-        self.surface_fusion_worker_script = workers / "surface_fusion.py"\n        self.geometry_alignment_worker_script = workers / "geometry_alignment.py"\n        self.physics_proxy_worker_script = workers / "physics_proxy.py"
+        self.surface_fusion_worker_script = workers / "surface_fusion.py"\n        self.geometry_alignment_worker_script = workers / "geometry_alignment.py"\n        self.physics_proxy_worker_script = workers / "physics_proxy.py"\n        self.marigold_worker_script = workers / "marigold_v2.py"
         self.manifest: dict[str, Any] = {
             "schema": ASSET_SCHEMA,
             "baker_version": __version__,
@@ -437,6 +437,57 @@ class Baker:
         return [Task(name="physics.proxy",argv=argv,cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
                      env={str(k):str(v) for k,v in (runtime.get("env") or {}).items()},
                      outputs=["physics_proxy.npz","physics_proxy.json"],signature=signature)]
+
+    def _build_marigold_task(self, modality: str) -> list[Task]:
+        cfg = self.job.marigold
+        spec = cfg.get(modality) or {}
+        if not spec or spec.get("enabled", False) is False:
+            return []
+        if spec.get("command"):
+            return self._build_external_task(f"marigold.{modality}", spec)
+
+        repo = spec.get("repo") or cfg.get("repo")
+        runtime = spec.get("runtime") or cfg.get("runtime") or {}
+        python = runtime.get("python")
+        if not repo or not python:
+            emit("task_unavailable", task=f"marigold.{modality}", reason="requires marigold.repo and runtime.python, or an explicit command")
+            return []
+
+        max_side = int(spec.get("max_side", cfg.get("max_side", 1024)))
+        seed = int(spec.get("seed", cfg.get("seed", 2025)))
+        checkpoint = spec.get("checkpoint")
+        official_modality = "normals" if modality == "normal" else modality
+        argv = [
+            str(python), str(self.marigold_worker_script),
+            "--repo", str(repo),
+            "--modality", official_modality,
+            "--input", str(self.job.image.resolve()),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--max-side", str(max_side),
+            "--seed", str(seed),
+        ]
+        if checkpoint:
+            argv += ["--checkpoint", str(checkpoint)]
+
+        output_name = {"depth":"depth.npy","normal":"normal.npy","albedo":"albedo.npy"}[modality]
+        signature = {
+            "provider":"marigold-v2",
+            "worker":"marigold_v2.v1",
+            "repo":lightweight_path_fingerprint(repo),
+            "checkpoint":lightweight_path_fingerprint(checkpoint) if checkpoint else "official_default_for_modality",
+            "modality":modality,
+            "max_side":max_side,
+            "seed":seed,
+            "runtime_env":{k:v for k,v in (runtime.get("env") or {}).items() if k in {"DEPTH_ASSETS_DIR","CUDA_VISIBLE_DEVICES"}},
+        }
+        return [Task(
+            name=f"marigold.{modality}",
+            argv=argv,
+            cwd=str(runtime.get("cwd") or repo),
+            env={str(k):str(v) for k,v in (runtime.get("env") or {}).items()},
+            outputs=[output_name,"meta.json"],
+            signature=signature,
+        )]
 
     def _build_external_task(self, name: str, spec: Any) -> list[Task]:
         if not spec or spec.get("enabled", False) is False:
