@@ -735,88 +735,109 @@ public class RuntimeSplatLoader : MonoBehaviour
         public float3[] sh;    // SH bands 1-15, interleaved (R,G,B) per band (may be null)
     }
 
+    static string ReadPlyHeaderLine(Stream stream, ref int total)
+    {
+        var line = new StringBuilder();
+        while (true)
+        {
+            int b = stream.ReadByte();
+            if (b < 0 || ++total > 65536) throw new InvalidDataException("Invalid or oversized PLY header");
+            if (b == 10) return line.ToString().TrimEnd('\r');
+            line.Append((char)b);
+        }
+    }
+
+    static int PlyScalarSize(string type)
+    {
+        switch (type)
+        {
+            case "char": case "int8": case "uchar": case "uint8": return 1;
+            case "short": case "int16": case "ushort": case "uint16": return 2;
+            case "int": case "int32": case "uint": case "uint32": case "float": case "float32": return 4;
+            case "double": case "float64": return 8;
+            default: throw new InvalidDataException("Unsupported PLY scalar: " + type);
+        }
+    }
+
+    static float ReadPlyScalar(byte[] data, int offset, string type)
+    {
+        switch (type)
+        {
+            case "char": case "int8": return unchecked((sbyte)data[offset]);
+            case "uchar": case "uint8": return data[offset];
+            case "short": case "int16": return BitConverter.ToInt16(data, offset);
+            case "ushort": case "uint16": return BitConverter.ToUInt16(data, offset);
+            case "int": case "int32": return BitConverter.ToInt32(data, offset);
+            case "uint": case "uint32": return BitConverter.ToUInt32(data, offset);
+            case "float": case "float32": return BitConverter.ToSingle(data, offset);
+            case "double": case "float64": return (float)BitConverter.ToDouble(data, offset);
+            default: throw new InvalidDataException("Unsupported PLY scalar: " + type);
+        }
+    }
+
     static SplatData[] ReadPly(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read);
         using var reader = new BinaryReader(fs, Encoding.ASCII);
 
-        // Parse header
+        // Read exact header bytes; do not scan binary payload for a marker.
         var props = new List<string>();
-        int vertexCount = 0;
-        bool inVertex = false;
-        long headerBytes = 0;
-
-        using (var headerReader = new StreamReader(fs, Encoding.ASCII, false, 4096, leaveOpen: true))
+        var types = new List<string>();
+        var offsets = new List<int>();
+        int vertexCount = 0, vertexBytes = 0;
+        bool inVertex = false, seenVertex = false, binary = false;
+        int headerBytes = 0;
+        if (ReadPlyHeaderLine(fs, ref headerBytes) != "ply")
+            throw new InvalidDataException("Invalid PLY magic");
+        while (true)
         {
-            while (true)
+            string line = ReadPlyHeaderLine(fs, ref headerBytes);
+            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) continue;
+            if (parts[0] == "end_header") break;
+            if (parts[0] == "format")
+                binary = parts.Length == 3 && parts[1] == "binary_little_endian" && parts[2] == "1.0";
+            else if (parts[0] == "element")
             {
-                string line = headerReader.ReadLine();
-                if (line == null)
-                    throw new Exception("Unexpected end of PLY header");
-
-                headerBytes += Encoding.ASCII.GetByteCount(line) + 1; // +1 for newline
-
-                if (line.StartsWith("element vertex"))
+                if (parts.Length != 3 || !int.TryParse(parts[2], out int count) || count < 0)
+                    throw new InvalidDataException("Invalid PLY element");
+                inVertex = parts[1] == "vertex";
+                if (inVertex)
                 {
-                    vertexCount = int.Parse(line.Split(' ')[2]);
-                    inVertex = true;
+                    if (seenVertex) throw new InvalidDataException("Duplicate PLY vertex element");
+                    seenVertex = true;
+                    vertexCount = count;
                 }
-                else if (line.StartsWith("element "))
-                {
-                    inVertex = false;
-                }
-                else if (line.StartsWith("property") && inVertex)
-                {
-                    // "property float x" → extract "x"
-                    var parts = line.Split(' ');
-                    if (parts.Length >= 3)
-                        props.Add(parts[2]);
-                }
-                else if (line == "end_header")
-                {
-                    headerBytes += 0; // already counted
-                    break;
-                }
+                else if (!seenVertex && count != 0)
+                    throw new InvalidDataException("PLY vertex must precede nonempty elements");
+            }
+            else if (parts[0] == "property" && inVertex)
+            {
+                if (parts.Length != 3 || props.Contains(parts[2]))
+                    throw new InvalidDataException("Unsupported or duplicate PLY vertex property");
+                offsets.Add(vertexBytes);
+                vertexBytes = checked(vertexBytes + PlyScalarSize(parts[1]));
+                types.Add(parts[1]);
+                props.Add(parts[2]);
             }
         }
+        if (!binary || vertexCount <= 0 || vertexBytes == 0)
+            throw new InvalidDataException("Expected binary little-endian Gaussian PLY");
+        if ((long)vertexCount * vertexBytes > fs.Length - fs.Position)
+            throw new InvalidDataException("Truncated PLY vertex data");
 
-        // Seek to start of binary data (header parsing consumed some buffer)
-        // Recompute: scan forward for "end_header\n"
-        fs.Seek(0, SeekOrigin.Begin);
-        byte[] allHeader = new byte[Math.Min(fs.Length, 64 * 1024)];
-        fs.Read(allHeader, 0, allHeader.Length);
-        string headerStr = Encoding.ASCII.GetString(allHeader);
-        int endIdx = headerStr.IndexOf("end_header\n", StringComparison.Ordinal);
-        if (endIdx < 0)
-        {
-            endIdx = headerStr.IndexOf("end_header\r\n", StringComparison.Ordinal);
-            if (endIdx < 0)
-                throw new Exception("Could not find end_header in PLY");
-            endIdx += "end_header\r\n".Length;
-        }
-        else
-        {
-            endIdx += "end_header\n".Length;
-        }
-        fs.Seek(endIdx, SeekOrigin.Begin);
-
-        if (vertexCount <= 0 || props.Count == 0)
-            throw new Exception($"Invalid PLY: {vertexCount} vertices, {props.Count} properties");
-
-        // Build property index map
         var propIdx = new Dictionary<string, int>();
-        for (int i = 0; i < props.Count; i++)
-            propIdx[props[i]] = i;
-
-        int stride = props.Count; // number of floats per vertex
-        bool hasSH = propIdx.ContainsKey("f_rest_0");
+        for (int i = 0; i < props.Count; i++) propIdx.Add(props[i], i);
+        foreach (string required in new[] { "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3" })
+            if (!propIdx.ContainsKey(required)) throw new InvalidDataException("Missing Gaussian PLY property: " + required);
         int shCount = 0;
-        if (hasSH)
-        {
-            for (int i = 0; i < 45; i++)
-                if (propIdx.ContainsKey($"f_rest_{i}"))
-                    shCount = i + 1;
-        }
+        foreach (string name in props)
+            if (name.StartsWith("f_rest_", StringComparison.Ordinal)) shCount++;
+        if (shCount != 0 && shCount != 9 && shCount != 24 && shCount != 45)
+            throw new InvalidDataException("Unsupported PLY SH coefficient count: " + shCount);
+        int shPerChannel = shCount / 3;
+        for (int i = 0; i < shCount; i++)
+            if (!propIdx.ContainsKey("f_rest_" + i)) throw new InvalidDataException("Noncontiguous PLY SH properties");
 
         // Pre-resolve property indices (avoids per-vertex dictionary lookups + string allocations)
         int iX = propIdx.TryGetValue("x", out int _pi) ? _pi : -1;
@@ -842,23 +863,32 @@ public class RuntimeSplatLoader : MonoBehaviour
                 shIdx[j] = propIdx.TryGetValue($"f_rest_{j}", out _pi) ? _pi : -1;
         }
 
-        // Read all binary vertex data in one bulk read (avoids ~N individual Read calls)
-        int vertexBytes = stride * 4;
-        byte[] allVertexData = new byte[(long)vertexCount * vertexBytes];
-        int totalBytesRead = 0;
-        while (totalBytesRead < allVertexData.Length)
-        {
-            int r = fs.Read(allVertexData, totalBytesRead, allVertexData.Length - totalBytesRead);
-            if (r == 0) throw new Exception($"PLY truncated: read {totalBytesRead} of {allVertexData.Length} bytes");
-            totalBytesRead += r;
-        }
-
+        // Bounded blocks avoid holding a second full copy of the input file.
+        int rowsPerBlock = Math.Max(1, (1024 * 1024) / vertexBytes);
+        var block = new byte[checked(rowsPerBlock * vertexBytes)];
         var splats = new SplatData[vertexCount];
-        var floatBuf = new float[stride];
-
+        var floatBuf = new float[props.Count];
+        bool allFloat = types.TrueForAll(t => t == "float" || t == "float32");
         for (int v = 0; v < vertexCount; v++)
         {
-            Buffer.BlockCopy(allVertexData, v * vertexBytes, floatBuf, 0, vertexBytes);
+            int row = v % rowsPerBlock;
+            if (row == 0)
+            {
+                int remaining = Math.Min(rowsPerBlock, vertexCount - v) * vertexBytes;
+                int read = 0;
+                while (read < remaining)
+                {
+                    int got = fs.Read(block, read, remaining - read);
+                    if (got <= 0) throw new InvalidDataException("Truncated PLY vertex data");
+                    read += got;
+                }
+            }
+            int baseOffset = row * vertexBytes;
+            if (allFloat)
+                Buffer.BlockCopy(block, baseOffset, floatBuf, 0, vertexBytes);
+            else
+                for (int k = 0; k < props.Count; k++)
+                    floatBuf[k] = ReadPlyScalar(block, baseOffset + offsets[k], types[k]);
 
             ref SplatData s = ref splats[v];
 
@@ -896,11 +926,11 @@ public class RuntimeSplatLoader : MonoBehaviour
             if (shIdx != null)
             {
                 s.sh = new float3[15];
-                for (int j = 0; j < 15; j++)
+                for (int j = 0; j < shPerChannel; j++)
                 {
-                    float sr = (j < shCount && shIdx[j] >= 0) ? floatBuf[shIdx[j]] : 0f;
-                    float sg = (j + 15 < shCount && shIdx[j + 15] >= 0) ? floatBuf[shIdx[j + 15]] : 0f;
-                    float sb = (j + 30 < shCount && shIdx[j + 30] >= 0) ? floatBuf[shIdx[j + 30]] : 0f;
+                    float sr = floatBuf[shIdx[j]];
+                    float sg = floatBuf[shIdx[j + shPerChannel]];
+                    float sb = floatBuf[shIdx[j + 2 * shPerChannel]];
                     s.sh[j] = new float3(sr, sg, sb);
                 }
             }
