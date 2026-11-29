@@ -6,6 +6,8 @@
 struct FAdaptivePoseFilter {
  double MinCutoffHz=1.5, DerivativeCutoffHz=1.0;
  double BetaPosition=3.0, BetaRotation=1.0;
+ // Conservative discontinuity guards, not measured hardware limits.
+ double MaxLinearSpeedCm=1500, MaxAngularSpeedRad=35;
  bool bInitialized=false;
  FVector PreviousRawPosition=FVector::ZeroVector, Position=FVector::ZeroVector, Velocity=FVector::ZeroVector;
  FQuat PreviousRawRotation=FQuat::Identity, Rotation=FQuat::Identity;
@@ -23,6 +25,8 @@ struct FAdaptivePoseFilter {
    PreviousRawPosition=Position=P; PreviousRawRotation=Rotation=Q;
    Velocity=FVector::ZeroVector; AngularSpeed=0; bInitialized=true;
   } else {
+   const double RawAngle=2.0*FMath::Acos(FMath::Clamp(FMath::Abs(PreviousRawRotation|Q),0.0,1.0));
+   if ((P-PreviousRawPosition).Size()>MaxLinearSpeedCm*Dt+2.0 || RawAngle>MaxAngularSpeedRad*Dt+0.05) { Reset(); return false; }
    const double A=Alpha(DerivativeCutoffHz,Dt);
    Velocity=FMath::Lerp(Velocity,(P-PreviousRawPosition)/Dt,A);
    const double Dot=FMath::Clamp(FMath::Abs(PreviousRawRotation|Q),0.0,1.0);
