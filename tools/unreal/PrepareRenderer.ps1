@@ -1,0 +1,41 @@
+[CmdletBinding()]
+param(
+ [Parameter(Mandatory)][ValidateSet('guwinston','opensplat4d','nanogs')][string]$Candidate,
+ [Parameter(Mandatory)][string]$LabRoot
+)
+$ErrorActionPreference='Stop'
+$source=(Resolve-Path "$PSScriptRoot/../../projects/Splatviewer_UE").Path
+$manifest=Get-Content "$source/RendererCandidates.json" -Raw | ConvertFrom-Json
+$c=$manifest.candidates | Where-Object id -eq $Candidate
+$lab=[IO.Path]::GetFullPath($LabRoot)
+$repo=(Resolve-Path "$PSScriptRoot/../..").Path
+if ($lab.TrimEnd('\') -eq $repo.TrimEnd('\') -or $lab.StartsWith($repo.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)) { throw 'Lab must be outside repository' }
+$dest=Join-Path $lab $Candidate
+if (Test-Path $dest) { throw "Lab already exists: $dest" }
+New-Item -ItemType Directory -Path $dest -Force | Out-Null
+$checkout=Join-Path $dest 'upstream'
+& git clone --no-checkout $c.repository $checkout
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed' }
+& git -C $checkout checkout --detach $c.commit
+if ($LASTEXITCODE -ne 0) { throw 'Checkout failed' }
+$actual=(& git -C $checkout rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $actual -ne $c.commit) { throw 'Revision mismatch' }
+$project=Join-Path $dest 'project'
+New-Item -ItemType Directory -Path $project | Out-Null
+foreach ($item in @('Splatviewer.uproject','Source','Config')) {
+ Copy-Item -LiteralPath (Join-Path $source $item) -Destination $project -Recurse
+}
+$pluginSource=Join-Path $checkout $c.pluginPath
+$descriptor=@(Get-ChildItem -LiteralPath $pluginSource -Filter '*.uplugin' -File)
+if ($descriptor.Count -ne 1) { throw 'Expected one plugin descriptor' }
+$plugins=Join-Path $project 'Plugins'
+New-Item -ItemType Directory -Path $plugins | Out-Null
+$pluginDest=Join-Path $plugins $descriptor[0].BaseName
+New-Item -ItemType Directory -Path $pluginDest | Out-Null
+Get-ChildItem -LiteralPath $pluginSource -Force | Where-Object { $_.Name -notin @('.git','Binaries','Intermediate','Saved','DerivedDataCache') } | Copy-Item -Destination $pluginDest -Recurse -Force
+$projectFile=Join-Path $project 'Splatviewer.uproject'
+$p=Get-Content $projectFile -Raw | ConvertFrom-Json
+$p.Plugins=@($p.Plugins | Where-Object Name -ne $descriptor[0].BaseName)+@([pscustomobject]@{Name=$descriptor[0].BaseName;Enabled=$true})
+[IO.File]::WriteAllText($projectFile,($p | ConvertTo-Json -Depth 20),[Text.UTF8Encoding]::new($false))
+$c | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $dest 'candidate.json') -Encoding UTF8
+Write-Output $projectFile
