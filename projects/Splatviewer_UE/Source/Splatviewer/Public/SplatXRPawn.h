@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
+#include "SpatialInteraction.h"
 #include "SplatXRPawn.generated.h"
 class USceneComponent;
 class UCameraComponent;
@@ -21,6 +22,12 @@ public:
  void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; };
  UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
 private:
+ FSpatialInteraction Interaction;
+ uint64 ActiveRequestId=0;
+ float LeftGrip=0, RightGrip=0;
+ void SetLeftGrip(float V) { LeftGrip=V; }
+ void SetRightGrip(float V) { RightGrip=V; }
+ bool UpdateInteraction(float Dt);
  bool bSnapReady=true;
  bool bLocomotionBlocked=false;
  float ForwardAxis=0, RightAxis=0, TurnAxis=0, VerticalAxis=0;
