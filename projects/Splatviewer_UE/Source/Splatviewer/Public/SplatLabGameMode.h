@@ -4,6 +4,7 @@
 #include "SplatLabGameMode.generated.h"
 
 class FGuwinstonRenderer;
+class AHumanAssetAppearanceActor;
 UCLASS()
 class SPLATVIEWER_API ASplatLabGameMode : public AGameModeBase {
  GENERATED_BODY()
@@ -18,4 +19,7 @@ private:
  FTransform Placement=FTransform::Identity;
  bool bPlacementAvailable=false;
  TUniquePtr<FGuwinstonRenderer> Renderer;
+
+ UPROPERTY(Transient)
+ TObjectPtr<AHumanAssetAppearanceActor> AppearanceActor=nullptr;
 };
