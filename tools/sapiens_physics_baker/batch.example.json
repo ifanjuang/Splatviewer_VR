@@ -34,6 +34,15 @@
           "enabled": true,
           "config": "Q:/AI/sapiens2/sapiens/dense/configs/normal/metasim_render_people/sapiens2_1b_normal_metasim_render_people-1024x768.py",
           "checkpoint": "Q:/AI/models/sapiens2/normal/sapiens2_1b_normal.safetensors"
+        },
+        "albedo": {
+          "enabled": false,
+          "release_status": "paper_documented_no_public_model_zoo_checkpoint",
+          "command": null,
+          "outputs": [
+            "albedo.npy",
+            "albedo_meta.json"
+          ]
         }
       },
       "pose": {
@@ -110,6 +119,16 @@
       "depth_mode": "buffered",
       "depth_window": 16,
       "depth_overlap": 4
+    },
+    "appearance": {
+      "albedo": {
+        "provider": "auto",
+        "priority": [
+          "sapiens2",
+          "marigold_v2"
+        ],
+        "canonical_chunk": "render.albedo"
+      }
     }
   },
   "sources": [
