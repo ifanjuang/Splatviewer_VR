@@ -347,3 +347,27 @@ Keep:
 - Ndetail.
 
 Render-only layer changes never invalidate Physics.
+
+
+## Genesis 9 Roughness contract
+
+Roughness is provider-neutral at runtime:
+
+    render.roughness
+
+Provider priority:
+
+    verified Genesis 9 transferred roughness
+        else
+    Sapiens semantic roughness prior
+
+The Genesis 9 provider must output:
+- a scalar linear roughness raster in [0,1];
+- source-normalized UV alignment after Genesis9 -> MHR transfer;
+- provenance metadata describing the Genesis material/UV set and transfer version.
+
+Do not copy DAZ/Iray controls blindly into Unreal Roughness. A Genesis material can use multiple specular/coat lobes; the transfer stage must normalize those controls into the target Unreal material model.
+
+The semantic fallback is intentionally conservative and is marked as heuristic/not measured. It exists so optional lit preview remains deterministic before the Genesis 9 canonical bridge is available.
+
+Unlit/source rendering ignores roughness completely.
