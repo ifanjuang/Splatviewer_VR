@@ -142,7 +142,10 @@
     "runtime": {
       "python": "Q:/AI/envs/depth-pro-2/python.exe",
       "cwd": "Q:/AI/ml-depth-pro-2"
-    }
+    },
+    "video_mode": "buffered",
+    "video_window": 16,
+    "video_overlap": 4
   },
   "ml_sharp": {
     "enabled": true,
@@ -155,5 +158,14 @@
   "structural_body": {
     "enabled": false,
     "complete_for_physics": true
+  },
+  "video": {
+    "runtime": {
+      "python": "Q:/AI/envs/depth-pro-2/python.exe",
+      "cwd": "Q:/AI/ml-depth-pro-2"
+    },
+    "depth_mode": "buffered",
+    "depth_window": 16,
+    "depth_overlap": 4
   }
 }
