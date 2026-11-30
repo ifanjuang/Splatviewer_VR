@@ -44,6 +44,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--source-image", required=True)
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--output-dir", required=True)
+    p.add_argument("--render-priors")
+    p.add_argument("--render-priors-meta")
     p.add_argument("--marigold-depth")
     p.add_argument("--marigold-depth-meta")
     p.add_argument("--marigold-normal")
@@ -163,6 +165,24 @@ def main() -> int:
     if not arrays and native_geometry is None:
         raise RuntimeError("Appearance package requires a surface and/or native geometry")
 
+    render_priors_meta: dict[str, Any] | None = None
+    if args.render_priors:
+        render_path = Path(args.render_priors)
+        if not render_path.is_file():
+            raise FileNotFoundError(render_path)
+        render_archive = np.load(render_path)
+        for name in (
+            "sss_mask",
+            "specular_ue",
+            "skin_probability",
+            "foreground_probability",
+        ):
+            if name in render_archive:
+                arrays.append(
+                    (f"render.{name}", normalized_array(render_archive[name], np))
+                )
+        render_priors_meta = load_json(args.render_priors_meta)
+
     marigold_meta: dict[str, Any] = {}
 
     optional = [
@@ -233,6 +253,33 @@ def main() -> int:
             "observed_geometry_metadata": observed_geometry_meta,
             "native_geometry": native_geometry,
             "marigold": marigold_meta,
+            "render_priors": render_priors_meta,
+            "render_mode_default": "unlit_source",
+            "render_layer_contract": {
+                "unlit_source": {
+                    "uses": ["source RGB / native ml-sharp color"],
+                    "ignores": [
+                        "render.sss_mask",
+                        "render.specular_ue",
+                        "marigold.albedo",
+                        "marigold.normal",
+                    ],
+                },
+                "lit_skin_optional": {
+                    "sss_mask": "render.sss_mask",
+                    "specular": "render.specular_ue",
+                    "albedo": (
+                        "marigold.albedo when present, otherwise source-derived color"
+                    ),
+                    "detail_normal": (
+                        "marigold.normal when present; never replaces Physics Nphys"
+                    ),
+                    "note": (
+                        "Roughness remains an independent render layer. "
+                        "Specular controls dielectric F0/IOR strength, not highlight width."
+                    ),
+                },
+            },
             "physics_required": False,
             "created_unix": time.time(),
         }
