@@ -25,6 +25,44 @@ R_UPPER_LEG = 21
 TORSO = 22
 LOWER_LIP = 24
 UPPER_LIP = 25
+LOWER_TEETH = 26
+UPPER_TEETH = 27
+TONGUE = 28
+
+# Conservative UE roughness priors used only when no transferred Genesis 9
+# roughness provider is available. These are rendering heuristics, not
+# measurements and not DAZ/Iray parameter copies.
+ROUGHNESS_BY_CLASS = (
+    1.00,  # background
+    0.68,  # apparel
+    0.28,  # eyeglass
+    0.55,  # face/neck skin
+    0.65,  # hair
+    0.58,  # left foot skin
+    0.55,  # left hand
+    0.55,  # left lower arm
+    0.57,  # left lower leg
+    0.52,  # left shoe
+    0.72,  # left sock
+    0.55,  # left upper arm
+    0.56,  # left upper leg
+    0.68,  # lower clothing
+    0.58,  # right foot skin
+    0.55,  # right hand
+    0.55,  # right lower arm
+    0.57,  # right lower leg
+    0.52,  # right shoe
+    0.72,  # right sock
+    0.55,  # right upper arm
+    0.56,  # right upper leg
+    0.56,  # torso skin
+    0.68,  # upper clothing
+    0.45,  # lower lip
+    0.45,  # upper lip
+    0.36,  # lower teeth
+    0.36,  # upper teeth
+    0.48,  # tongue
+)
 
 SKIN_CLASSES = (
     FACE_NECK,
@@ -124,12 +162,31 @@ def main() -> int:
     specular_ue = np.where(p_fg > 0.02, specular_ue, 0.0)
     specular_ue = np.clip(specular_ue, 0.0, 1.0).astype(np.float32)
 
+    roughness_table = np.asarray(ROUGHNESS_BY_CLASS, dtype=np.float32)
+    if probs.shape[0] != roughness_table.shape[0]:
+        raise RuntimeError(
+            f"Roughness prior table expects {roughness_table.shape[0]} "
+            f"Sapiens classes, got {probs.shape[0]}"
+        )
+    roughness_semantic = np.tensordot(
+        roughness_table,
+        probs,
+        axes=(0, 0),
+    ).astype(np.float32)
+    roughness_semantic = np.where(
+        p_fg > 0.02,
+        roughness_semantic,
+        1.0,
+    )
+    roughness_semantic = np.clip(roughness_semantic, 0.0, 1.0)
+
     out = Path(args.output_dir)
     out.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
         out / "render_priors.npz",
         sss_mask=sss_mask.astype(np.float16),
         specular_ue=specular_ue.astype(np.float16),
+        roughness_semantic=roughness_semantic.astype(np.float16),
         skin_probability=skin_probability.astype(np.float16),
         foreground_probability=p_fg.astype(np.float16),
     )
@@ -170,6 +227,19 @@ def main() -> int:
                     "controls highlight width and remains an independent layer."
                 ),
             },
+            "roughness_semantic": {
+                "range": [0.0, 1.0],
+                "meaning": (
+                    "conservative Sapiens semantic roughness fallback; "
+                    "not measured and not a direct DAZ/Iray parameter copy"
+                ),
+                "color_space": "linear scalar",
+                "unlit_usage": "ignored",
+                "preferred_replacement": (
+                    "Genesis 9 canonical roughness transferred through the "
+                    "Genesis9-to-MHR correspondence"
+                ),
+            },
             "skin_probability": {
                 "range": [0.0, 1.0],
                 "meaning": "sum of Sapiens exposed-skin/body probabilities",
@@ -191,6 +261,11 @@ def main() -> int:
         mean_sss=float(sss_mask.mean()),
         mean_specular_foreground=(
             float(specular_ue[p_fg > 0.5].mean())
+            if np.any(p_fg > 0.5)
+            else 0.0
+        ),
+        mean_roughness_foreground=(
+            float(roughness_semantic[p_fg > 0.5].mean())
             if np.any(p_fg > 0.5)
             else 0.0
         ),
