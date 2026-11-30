@@ -54,9 +54,50 @@
         "python": "Q:/AI/envs/marigold-v2/python.exe",
         "cwd": "Q:/AI/marigold-v2"
       },
-      "depth": {"enabled": false},
-      "normal": {"enabled": false},
-      "albedo": {"enabled": false}
+      "depth": {
+        "enabled": false
+      },
+      "normal": {
+        "enabled": false
+      },
+      "albedo": {
+        "enabled": false
+      }
+    },
+    "geometry": {
+      "engine": "sapiens",
+      "sapiens_pointmap_auxiliary": false,
+      "dp2_macro_weight": 0.65,
+      "sapiens_detail_strength": 0.35,
+      "detail_sigma_px": 3
+    },
+    "depth_pro2": {
+      "enabled": false,
+      "model": "depthpro2-h",
+      "precision": "auto",
+      "runtime": {
+        "python": "Q:/AI/envs/depth-pro-2/python.exe",
+        "cwd": "Q:/AI/ml-depth-pro-2"
+      }
+    },
+    "ml_sharp": {
+      "enabled": true,
+      "checkpoint": "Q:/AI/models/ml-sharp/sharp_2572gikvuh.pt",
+      "runtime": {
+        "python": "Q:/AI/envs/ml-sharp/python.exe",
+        "cwd": "Q:/AI/ml-sharp"
+      }
+    },
+    "scale": {
+      "enabled": true,
+      "mode": "auto",
+      "user_height_m": null,
+      "allow_anthropometric_fallback": true,
+      "warn_relative_disagreement": 0.05,
+      "lock_video_subject_scale": true
+    },
+    "structural_body": {
+      "enabled": false
     }
   },
   "sources": [

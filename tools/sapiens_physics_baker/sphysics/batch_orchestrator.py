@@ -38,7 +38,10 @@ class BatchBaker:
         self.batch_job = batch_job
         self.dry_run = dry_run
         self.batch_root = batch_job.output_root / ".humanasset_batch"
-        self.batch_worker = Path(__file__).with_name("workers") / "sapiens_dense_batch.py"
+        workers = Path(__file__).with_name("workers")
+        self.batch_worker = workers / "sapiens_dense_batch.py"
+        self.depth_pro2_batch_worker = workers / "depth_pro2_batch.py"
+        self.ml_sharp_batch_worker = workers / "ml_sharp_batch.py"
 
     def _prepare(self) -> list[PreparedItem]:
         prepared: list[PreparedItem] = []
@@ -220,6 +223,201 @@ class BatchBaker:
                 duration_s=duration,
             )
 
+    def _mark_prefilled(
+        self,
+        pending: list[tuple[PreparedItem, Task]],
+        duration: float,
+    ) -> None:
+        for item, task in pending:
+            task_dir = item.baker._task_dir(task)
+            missing = [
+                rel
+                for rel in task.outputs
+                if not (task_dir / rel).is_file()
+            ]
+            if missing:
+                raise RuntimeError(
+                    f"Batch provider {task.name} did not create {missing} for {item.item_id}"
+                )
+            marker = {
+                "status": "complete",
+                "task": task.name,
+                "cache_key": item.baker._task_key(task),
+                "duration_s": duration,
+                "signature": task.signature,
+                "outputs": task.outputs,
+                "batch_prefilled": True,
+            }
+            (task_dir / "task_done.json").write_text(
+                json.dumps(marker, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+    def _provider_groups(
+        self,
+        items: list[PreparedItem],
+        task_name: str,
+    ) -> list[list[tuple[PreparedItem, Task]]]:
+        grouped: dict[str, list[tuple[PreparedItem, Task]]] = defaultdict(list)
+        for item in items:
+            for task in item.tasks:
+                if task.name == task_name:
+                    grouped[self._task_group_key(task)].append((item, task))
+        return list(grouped.values())
+
+    def _pending_group(
+        self,
+        group: list[tuple[PreparedItem, Task]],
+    ) -> list[tuple[PreparedItem, Task]]:
+        pending: list[tuple[PreparedItem, Task]] = []
+        for item, task in group:
+            task_dir = item.baker._task_dir(task)
+            marker = task_dir / "task_done.json"
+            if marker_valid(marker, task.outputs):
+                emit("batch_task_cached", item_id=item.item_id, task=task.name)
+            else:
+                pending.append((item, task))
+        return pending
+
+    def _prefill_depth_pro2(self, items: list[PreparedItem]) -> None:
+        self.batch_root.mkdir(parents=True, exist_ok=True)
+        for group_index, group in enumerate(self._provider_groups(items, "geometry.depth_pro2")):
+            pending = self._pending_group(group)
+            if not pending:
+                continue
+            first_item, first_task = group[0]
+            python = first_task.argv[0]
+            model = self._arg_value(first_task.argv, "--model") or "depthpro2-h"
+            device = self._arg_value(first_task.argv, "--device") or first_item.job.device
+            precision = self._arg_value(first_task.argv, "--precision") or "auto"
+
+            payload = {
+                "schema": "humanasset.depth_pro2_batch.v1",
+                "items": [
+                    {
+                        "id": item.item_id,
+                        "input": str(item.job.image.resolve()),
+                        "output_dir": str(item.baker._task_dir(task)),
+                        "focal_length_px": (
+                            float(self._arg_value(task.argv, "--focal-length-px"))
+                            if self._arg_value(task.argv, "--focal-length-px") is not None
+                            else None
+                        ),
+                    }
+                    for item, task in pending
+                ],
+            }
+            batch_json = self.batch_root / f"depthpro2_{group_index:03d}.json"
+            batch_json.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            argv = [
+                python,
+                "-m", "sphysics.workers.depth_pro2_batch",
+                "--batch-json", str(batch_json),
+                "--model", model,
+                "--device", device,
+                "--precision", precision,
+            ]
+            emit(
+                "batch_provider_start",
+                task="geometry.depth_pro2",
+                items=len(pending),
+                dry_run=self.dry_run,
+            )
+            if self.dry_run:
+                emit("batch_provider_dry_run", task="geometry.depth_pro2", argv=argv)
+                continue
+
+            started = time.time()
+            result = run_isolated(
+                task="batch.geometry.depth_pro2",
+                argv=argv,
+                cwd=first_task.cwd,
+                env=first_task.env,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Batch provider geometry.depth_pro2 failed with code {result.returncode}"
+                )
+            duration = time.time() - started
+            self._mark_prefilled(pending, duration)
+            emit(
+                "batch_provider_complete",
+                task="geometry.depth_pro2",
+                items=len(pending),
+                duration_s=duration,
+            )
+
+    def _prefill_ml_sharp(self, items: list[PreparedItem]) -> None:
+        self.batch_root.mkdir(parents=True, exist_ok=True)
+        for group_index, group in enumerate(self._provider_groups(items, "geometry.ml_sharp")):
+            pending = self._pending_group(group)
+            if not pending:
+                continue
+            first_item, first_task = group[0]
+            python = first_task.argv[0]
+            device = self._arg_value(first_task.argv, "--device") or first_item.job.device
+            checkpoint = self._arg_value(first_task.argv, "--checkpoint")
+
+            payload = {
+                "schema": "humanasset.ml_sharp_batch.v1",
+                "items": [
+                    {
+                        "id": item.item_id,
+                        "input": str(item.job.image.resolve()),
+                        "output_dir": str(item.baker._task_dir(task)),
+                    }
+                    for item, task in pending
+                ],
+            }
+            batch_json = self.batch_root / f"ml_sharp_{group_index:03d}.json"
+            batch_json.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            argv = [
+                python,
+                "-m", "sphysics.workers.ml_sharp_batch",
+                "--batch-json", str(batch_json),
+                "--device", device,
+            ]
+            if checkpoint:
+                argv += ["--checkpoint", checkpoint]
+
+            emit(
+                "batch_provider_start",
+                task="geometry.ml_sharp",
+                items=len(pending),
+                dry_run=self.dry_run,
+            )
+            if self.dry_run:
+                emit("batch_provider_dry_run", task="geometry.ml_sharp", argv=argv)
+                continue
+
+            started = time.time()
+            result = run_isolated(
+                task="batch.geometry.ml_sharp",
+                argv=argv,
+                cwd=first_task.cwd,
+                env=first_task.env,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Batch provider geometry.ml_sharp failed with code {result.returncode}"
+                )
+            duration = time.time() - started
+            self._mark_prefilled(pending, duration)
+            emit(
+                "batch_provider_complete",
+                task="geometry.ml_sharp",
+                items=len(pending),
+                duration_s=duration,
+            )
+
     def run(self) -> dict[str, Any]:
         prepared = self._prepare()
         emit(
@@ -230,6 +428,8 @@ class BatchBaker:
         )
 
         self._prefill_sapiens_dense(prepared)
+        self._prefill_ml_sharp(prepared)
+        self._prefill_depth_pro2(prepared)
 
         results: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
