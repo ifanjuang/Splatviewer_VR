@@ -23,8 +23,10 @@ struct FSplatRendererCapabilities {
 };
 struct FSplatLoadRequest {
  FString AbsolutePath;
- // Source-unit conversion, applied exactly once by the backend.
- double MetersPerSourceUnit = 1.0;
+ // Uniform scale multiplier applied exactly once after the backend's native
+ // source-unit/axis import. Guwinston PLY import already converts meters to
+ // UE centimeters and maps source/OpenCV axes to UE.
+ double UniformSourceScale = 1.0;
  // Placement translation is in Unreal centimeters.
  FTransform Placement = FTransform::Identity;
 };
