@@ -95,3 +95,60 @@ Current conversion:
     (X,Y,Z)_camera_m -> (Z, X, -Y)_UE_cm
 
 Scale Lock is already consumed by the container data/manifest. UE must not independently invent a second body scale.
+
+
+## UE 5.9 Appearance smoke test
+
+The lab GameMode now accepts an Appearance asset directly.
+
+### Sapiens Appearance
+
+Launch with:
+
+    -Appearance="X:/path/to/asset.sapp"
+
+Expected path:
+- the .sapp container is validated;
+- surface.vertices/faces/uv are loaded;
+- camera-space meters are converted once to UE centimeters:
+  - (X,Y,Z) -> (Z,X,-Y) * 100;
+- source RGB is sampled at source UV and written to DynamicMesh vertex colors;
+- the engine VertexColorMaterial displays the result through Emissive Color;
+- no scene light is required.
+
+This is the default Photo/Unlit validation path.
+
+### ml-sharp Appearance
+
+Launch with the same argument:
+
+    -Appearance="X:/path/to/mlsharp/asset.sapp"
+
+Expected path:
+- the .sapp references the native SHARP PLY;
+- Guwinston imports that PLY using its own 3DGS meter->centimeter and axis conversion;
+- the Human Asset Scale Lock is applied exactly once as a uniform post-import actor scale;
+- no mesh conversion is used for the visual representation.
+
+If the Guwinston plugin is unavailable and the .sapp contains an observed XYZ proxy (for example ml-sharp + DP2), the actor may display that proxy for diagnostics only. It must not be interpreted as the native visual output.
+
+### Placement controls
+
+The existing SplatLab manipulation path is reused:
+- TryGetPlacement;
+- ApplyPlacement;
+- desktop manipulation;
+- XR manipulation.
+
+If both command-line arguments are present, `-Appearance` takes precedence over `-Splat`.
+
+### Validation order
+
+1. Confirm asset loads without errors.
+2. Confirm orientation:
+   - subject upright;
+   - left/right not mirrored unexpectedly.
+3. Confirm scale with a known-height asset.
+4. Confirm Photo/Unlit color alignment on face/hands/silhouette.
+5. For ml-sharp, confirm the same Scale Lock produces the expected physical size.
+6. Only after these checks, enable Physics/Chaos-Flesh experiments.
