@@ -6,6 +6,13 @@ on:
       - dev/sapiens-physics-baker
     paths:
       - "tools/sapiens_physics_baker/**"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.cpp"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensAppearance*.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.cpp"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensAppearance*.h"
+      - "projects/Splatviewer_UE/SapiensPhysicsRuntimeFormat.md"
       - ".github/workflows/sphysics-check.yml"
   pull_request:
     paths:
@@ -23,6 +30,44 @@ jobs:
 
       - name: Compile baker Python
         run: python -m compileall -q tools/sapiens_physics_baker/sphysics
+
+      - name: Static-check Unreal Human Asset bridge
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          subsystem = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Private/"
+              "SapiensPhysicsBakerSubsystem.cpp"
+          ).read_text(encoding="utf-8")
+          runtime = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Private/"
+              "SapiensPhysicsRuntimeAsset.cpp"
+          ).read_text(encoding="utf-8")
+          header = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Public/"
+              "SapiensPhysicsRuntimeAsset.h"
+          ).read_text(encoding="utf-8")
+
+          assert 'Escaped.ReplaceInline(TEXT("\\\""), TEXT("\\\\\\\""));' in subsystem
+          assert 'FString::Printf(TEXT("\\\"%s\\\""), *Escaped)' in subsystem
+          assert "PipeBuffer.FindChar(TEXT('\\n'), Newline)" in subsystem
+          assert 'Line.RemoveFromEnd(TEXT("\\r"))' in subsystem
+          assert 'TEXT(""")' not in subsystem
+
+          assert "{'S','P','H','Y','S','0','0','1'}" in runtime
+          assert "{'S','A','P','P','0','0','0','1'}" in runtime
+          assert 'TEXT("sphysics.runtime.v1")' in runtime
+          assert 'TEXT("humanasset.appearance.v1")' in runtime
+          assert "EHumanAssetRuntimeKind::Appearance" in runtime
+          assert "EHumanAssetRuntimeKind::Physics" in runtime
+
+          assert "enum class EHumanAssetRuntimeKind" in header
+          assert "GetGlobalScaleFactor" in header
+          assert "GetNativeGeometryPath" in header
+
+          print("Unreal Human Asset bridge static checks passed")
+          PY
 
       - name: Install runtime-format test dependency
         run: python -m pip install --disable-pip-version-check "numpy>=2,<3"
