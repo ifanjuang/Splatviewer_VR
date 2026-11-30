@@ -151,8 +151,9 @@ def main() -> int:
         np.save(out/stable_name,chw.astype(np.float32))
         convention={
             "quantity":"albedo/base-color estimate",
-            "color_space":"sRGB",
-            "note":"Official Marigold V2 scripts/infer.py requests sRGB output from FolderRGBAlbedoPrediction.",
+            "training_target_color_space":"linear RGB [0,1]",
+            "output_color_space":"sRGB",
+            "note":"The released albedo task is defined in linear RGB, while official scripts/infer.py explicitly requests sRGB output from FolderRGBAlbedoPrediction.",
             "ue_texture_srgb":True,
         }
 

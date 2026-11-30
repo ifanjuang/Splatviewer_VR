@@ -24,6 +24,7 @@ SURFACE_ARRAYS = [
     "normal_sapiens",
     "normal_agreement",
     "geometry_confidence",
+    "provider_agreement",
     "semantic_label",
     "semantic_entropy",
     "alpha",
@@ -33,8 +34,12 @@ SURFACE_ARRAYS = [
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
-    p.add_argument("--surface", required=True)
-    p.add_argument("--surface-meta", required=True)
+    p.add_argument("--surface")
+    p.add_argument("--surface-meta")
+    p.add_argument("--geometry-engine", required=True, choices=["sapiens", "ml_sharp"])
+    p.add_argument("--native-geometry")
+    p.add_argument("--native-geometry-meta")
+    p.add_argument("--observed-geometry-meta")
     p.add_argument("--source-image", required=True)
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--output-dir", required=True)
@@ -108,11 +113,34 @@ def main() -> int:
     args = parse_args()
     import numpy as np
 
-    surface = np.load(args.surface)
     arrays: list[tuple[str, Any]] = []
-    for name in SURFACE_ARRAYS:
-        if name in surface:
-            arrays.append((f"surface.{name}", normalized_array(surface[name], np)))
+    surface_meta: dict[str, Any] | None = None
+    if args.surface:
+        surface_path = Path(args.surface)
+        if not surface_path.is_file():
+            raise FileNotFoundError(surface_path)
+        surface = np.load(surface_path)
+        for name in SURFACE_ARRAYS:
+            if name in surface:
+                arrays.append((f"surface.{name}", normalized_array(surface[name], np)))
+        if args.surface_meta:
+            surface_meta = json.loads(Path(args.surface_meta).read_text(encoding="utf-8"))
+
+    native_geometry: dict[str, Any] | None = None
+    if args.native_geometry:
+        native_path = Path(args.native_geometry).resolve()
+        if not native_path.is_file():
+            raise FileNotFoundError(native_path)
+        native_geometry = {
+            "path": str(native_path),
+            "sha256": file_sha256(native_path),
+        }
+        if args.native_geometry_meta:
+            native_geometry["metadata"] = load_json(args.native_geometry_meta)
+
+    observed_geometry_meta = load_json(args.observed_geometry_meta)
+    if not arrays and native_geometry is None:
+        raise RuntimeError("Appearance package requires a surface and/or native geometry")
 
     marigold_meta: dict[str, Any] = {}
 
@@ -133,7 +161,6 @@ def main() -> int:
         if meta is not None:
             marigold_meta[modality] = meta
 
-    surface_meta = json.loads(Path(args.surface_meta).read_text(encoding="utf-8"))
     source_image = Path(args.source_image).resolve()
 
     out_dir = Path(args.output_dir).resolve()
@@ -170,7 +197,7 @@ def main() -> int:
             "format_version": FORMAT_VERSION,
             "endianness": "little",
             "units": {
-                "length": "Sapiens camera-space output units",
+                "length": "meter when provider metadata marks metric=true; see geometry metadata",
                 "uv": "normalized_top_left",
             },
             "source": {
@@ -178,8 +205,11 @@ def main() -> int:
                 "image_suffix": source_image.suffix.lower(),
                 "sha256": args.source_sha256,
             },
+            "geometry_engine": args.geometry_engine,
             "chunks": chunks,
             "surface_metadata": surface_meta,
+            "observed_geometry_metadata": observed_geometry_meta,
+            "native_geometry": native_geometry,
             "marigold": marigold_meta,
             "physics_required": False,
             "created_unix": time.time(),

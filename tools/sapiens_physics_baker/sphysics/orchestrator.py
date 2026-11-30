@@ -51,6 +51,9 @@ class Baker:
         self.geometry_alignment_worker_script = workers / "geometry_alignment.py"
         self.physics_proxy_worker_script = workers / "physics_proxy.py"
         self.marigold_worker_script = workers / "marigold_v2.py"
+        self.depth_pro2_worker_script = workers / "depth_pro2.py"
+        self.ml_sharp_worker_script = workers / "ml_sharp.py"
+        self.observed_geometry_worker_script = workers / "observed_geometry.py"
         self.appearance_pack_worker_script = workers / "appearance_pack.py"
         self.runtime_pack_worker_script = workers / "runtime_pack.py"
 
@@ -64,8 +67,8 @@ class Baker:
             },
             "analysis_space": {
                 "convention": (
-                    "Dense tasks retain their informative raster. Fusion is performed through "
-                    "source-normalized UV; raw network tensor indices are never assumed aligned."
+                    "Provider outputs retain native/source mappings. Derived observed surfaces are "
+                    "fused in source-normalized coordinates; raw tensor indices are never assumed aligned."
                 ),
             },
             "tasks": {},
@@ -79,7 +82,16 @@ class Baker:
         pointmap = by_name.get("sapiens.pointmap")
         normal = by_name.get("sapiens.normal")
 
-        fusion_tasks = self._build_surface_fusion_task(seg, matting, pointmap, normal)
+        sharp_tasks = self._build_ml_sharp_task()
+        sharp = sharp_tasks[0] if sharp_tasks else None
+
+        depth_pro2_tasks = self._build_depth_pro2_task()
+        depth_pro2 = depth_pro2_tasks[0] if depth_pro2_tasks else None
+
+        observed_tasks = self._build_observed_geometry_task(pointmap, depth_pro2, seg)
+        observed = observed_tasks[0] if observed_tasks else None
+
+        fusion_tasks = self._build_surface_fusion_task(seg, matting, observed, normal)
         fusion = fusion_tasks[0] if fusion_tasks else None
 
         marigold_tasks: list[Task] = []
@@ -92,6 +104,9 @@ class Baker:
 
         appearance_tasks = self._build_appearance_pack_task(
             fusion,
+            sharp,
+            observed,
+            depth_pro2,
             marigold_by_name.get("marigold.depth"),
             marigold_by_name.get("marigold.normal"),
             marigold_by_name.get("marigold.albedo"),
@@ -100,6 +115,9 @@ class Baker:
 
         tasks: list[Task] = []
         tasks.extend(dense)
+        tasks.extend(sharp_tasks)
+        tasks.extend(depth_pro2_tasks)
+        tasks.extend(observed_tasks)
         tasks.extend(fusion_tasks)
         tasks.extend(marigold_tasks)
         tasks.extend(appearance_tasks)
@@ -149,7 +167,11 @@ class Baker:
         tasks_cfg = cfg.get("tasks") or {}
 
         result: list[Task] = []
+        geometry_engine = self.job.geometry_engine
+        pointmap_auxiliary = bool(self.job.geometry.get("sapiens_pointmap_auxiliary", False))
         for name in ("segmentation", "matting", "pointmap", "normal"):
+            if name == "pointmap" and geometry_engine != "sapiens" and not pointmap_auxiliary:
+                continue
             spec = tasks_cfg.get(name) or {}
             if not spec or spec.get("enabled", True) is False:
                 continue
@@ -189,6 +211,158 @@ class Baker:
                 },
             ))
         return result
+
+    def _build_ml_sharp_task(self) -> list[Task]:
+        if self.job.geometry_engine != "ml_sharp":
+            return []
+        spec = self.job.ml_sharp
+        if spec.get("enabled", True) is False:
+            return []
+
+        runtime = spec.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        checkpoint = spec.get("checkpoint")
+        argv = [
+            python,
+            str(self.ml_sharp_worker_script),
+            "--input", str(self.job.image.resolve()),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--device", str(spec.get("device") or self.job.device),
+        ]
+        if checkpoint:
+            argv += ["--checkpoint", str(checkpoint)]
+
+        return [Task(
+            name="geometry.ml_sharp",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["gaussians.ply", "geometry_meta.json"],
+            signature={
+                "provider": "apple-aiml-research/ml-sharp",
+                "worker": "ml_sharp.v1",
+                "checkpoint": (
+                    lightweight_path_fingerprint(checkpoint)
+                    if checkpoint
+                    else "official_default"
+                ),
+                "device": str(spec.get("device") or self.job.device),
+                "native_representation": "3d_gaussian_splats",
+            },
+        )]
+
+    def _build_depth_pro2_task(self) -> list[Task]:
+        spec = self.job.depth_pro2
+        if not spec or spec.get("enabled", False) is False:
+            return []
+
+        runtime = spec.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        model = str(spec.get("model", "depthpro2-h"))
+        precision = str(spec.get("precision", "auto"))
+        argv = [
+            python,
+            str(self.depth_pro2_worker_script),
+            "--input", str(self.job.image.resolve()),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--model", model,
+            "--device", str(spec.get("device") or self.job.device),
+            "--precision", precision,
+        ]
+        if spec.get("focal_length_px") is not None:
+            argv += ["--focal-length-px", str(float(spec["focal_length_px"]))]
+
+        return [Task(
+            name="geometry.depth_pro2",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["depth_pro2.npz", "depth_pro2_meta.json"],
+            signature={
+                "provider": "apple-aiml-research/ml-depth-pro-2",
+                "worker": "depth_pro2.v1",
+                "model": model,
+                "precision": precision,
+                "device": str(spec.get("device") or self.job.device),
+                "focal_length_px": spec.get("focal_length_px"),
+                "native_resolution": True,
+            },
+        )]
+
+    def _build_observed_geometry_task(
+        self,
+        pointmap: Task | None,
+        depth_pro2: Task | None,
+        seg: Task | None,
+    ) -> list[Task]:
+        engine = self.job.geometry_engine
+        if pointmap is None and depth_pro2 is None:
+            if engine == "ml_sharp":
+                emit(
+                    "task_unavailable",
+                    task="geometry.observed",
+                    reason=(
+                        "ml-sharp keeps native GS for rendering; an XYZ structural surface "
+                        "requires Depth Pro 2 or sapiens_pointmap_auxiliary"
+                    ),
+                )
+                return []
+            emit(
+                "task_unavailable",
+                task="geometry.observed",
+                reason="requires Sapiens Pointmap and/or Depth Pro 2",
+            )
+            return []
+
+        spec = self.job.geometry
+        runtime = spec.get("runtime") or self.job.sapiens.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        argv = [
+            python,
+            str(self.observed_geometry_worker_script),
+            "--engine", engine,
+            "--source-image", str(self.job.image.resolve()),
+            "--output-dir", "__TASK_OUTPUT__",
+            "--dp2-macro-weight", str(float(spec.get("dp2_macro_weight", 0.65))),
+            "--sapiens-detail-strength", str(float(spec.get("sapiens_detail_strength", 0.35))),
+            "--detail-sigma-px", str(float(spec.get("detail_sigma_px", 3.0))),
+        ]
+        dependencies: dict[str, str] = {}
+
+        if pointmap is not None:
+            argv += [
+                "--sapiens-pointmap", str(self._task_dir(pointmap) / "pointmap.npz"),
+                "--sapiens-pointmap-meta", str(self._task_dir(pointmap) / "pointmap_meta.json"),
+            ]
+            dependencies["sapiens_pointmap"] = self._task_key(pointmap)
+        if depth_pro2 is not None:
+            argv += [
+                "--depth-pro2", str(self._task_dir(depth_pro2) / "depth_pro2.npz"),
+                "--depth-pro2-meta", str(self._task_dir(depth_pro2) / "depth_pro2_meta.json"),
+            ]
+            dependencies["depth_pro2"] = self._task_key(depth_pro2)
+        if seg is not None:
+            argv += ["--labels", str(self._task_dir(seg) / "segmentation_labels.npy")]
+            dependencies["segmentation"] = self._task_key(seg)
+
+        return [Task(
+            name="geometry.observed",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["observed_geometry.npz", "observed_geometry_meta.json"],
+            signature={
+                "provider": "human_asset_baker",
+                "worker": "observed_geometry.v1",
+                "engine": engine,
+                "dependencies": dependencies,
+                "settings": {
+                    "dp2_macro_weight": float(spec.get("dp2_macro_weight", 0.65)),
+                    "sapiens_detail_strength": float(spec.get("sapiens_detail_strength", 0.35)),
+                    "detail_sigma_px": float(spec.get("detail_sigma_px", 3.0)),
+                },
+            },
+        )]
 
     def _build_sapiens_pose_task(self, seg: Task | None) -> list[Task]:
         cfg = self.job.sapiens
@@ -244,17 +418,17 @@ class Baker:
         self,
         seg: Task | None,
         matting: Task | None,
-        pointmap: Task | None,
+        observed: Task | None,
         normal: Task | None,
     ) -> list[Task]:
         spec = self.job.raw.get("surface_fusion") or {}
         if spec.get("enabled", True) is False:
             return []
-        if pointmap is None or seg is None:
+        if observed is None or seg is None:
             emit(
                 "task_unavailable",
                 task="fusion.surface",
-                reason="requires sapiens.pointmap and sapiens.segmentation",
+                reason="requires geometry.observed and sapiens.segmentation",
             )
             return []
 
@@ -264,7 +438,8 @@ class Baker:
         argv = [
             python,
             str(self.surface_fusion_worker_script),
-            "--pointmap", str(self._task_dir(pointmap) / "pointmap.npz"),
+            "--pointmap", str(self._task_dir(observed) / "observed_geometry.npz"),
+            "--pointmap-meta", str(self._task_dir(observed) / "observed_geometry_meta.json"),
             "--segmentation", str(self._task_dir(seg) / "segmentation.npz"),
             "--labels", str(self._task_dir(seg) / "segmentation_labels.npy"),
             "--output-dir", "__TASK_OUTPUT__",
@@ -276,7 +451,7 @@ class Baker:
         ]
 
         dependencies: dict[str, str] = {
-            "pointmap": self._task_key(pointmap),
+            "observed_geometry": self._task_key(observed),
             "segmentation": self._task_key(seg),
         }
         if normal is not None:
@@ -613,6 +788,9 @@ class Baker:
     def _build_appearance_pack_task(
         self,
         fusion: Task | None,
+        sharp: Task | None,
+        observed: Task | None,
+        depth_pro2: Task | None,
         marigold_depth: Task | None,
         marigold_normal: Task | None,
         marigold_albedo: Task | None,
@@ -620,11 +798,11 @@ class Baker:
         spec = self.job.raw.get("appearance_pack") or {}
         if spec.get("enabled", True) is False:
             return []
-        if fusion is None:
+        if fusion is None and sharp is None:
             emit(
                 "task_unavailable",
                 task="appearance.pack",
-                reason="requires fusion.surface",
+                reason="requires a fused observed surface or native ml-sharp geometry",
             )
             return []
 
@@ -634,43 +812,49 @@ class Baker:
         argv = [
             python,
             str(self.appearance_pack_worker_script),
-            "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
-            "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
+            "--geometry-engine", self.job.geometry_engine,
             "--source-image", str(self.job.image.resolve()),
             "--source-sha256", self.source_sha,
             "--output-dir", "__TASK_OUTPUT__",
         ]
+        dependencies: dict[str, str] = {}
 
-        dependencies: dict[str, str] = {
-            "surface": self._task_key(fusion),
-        }
-
-        if marigold_depth is not None:
+        if fusion is not None:
             argv += [
-                "--marigold-depth",
-                str(self._task_dir(marigold_depth) / "depth.npy"),
-                "--marigold-depth-meta",
-                str(self._task_dir(marigold_depth) / "meta.json"),
+                "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
+                "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
             ]
-            dependencies["marigold_depth"] = self._task_key(marigold_depth)
+            dependencies["surface"] = self._task_key(fusion)
 
-        if marigold_normal is not None:
+        if sharp is not None:
             argv += [
-                "--marigold-normal",
-                str(self._task_dir(marigold_normal) / "normal.npy"),
-                "--marigold-normal-meta",
-                str(self._task_dir(marigold_normal) / "meta.json"),
+                "--native-geometry", str(self._task_dir(sharp) / "gaussians.ply"),
+                "--native-geometry-meta", str(self._task_dir(sharp) / "geometry_meta.json"),
             ]
-            dependencies["marigold_normal"] = self._task_key(marigold_normal)
+            dependencies["native_geometry"] = self._task_key(sharp)
 
-        if marigold_albedo is not None:
+        if observed is not None:
             argv += [
-                "--marigold-albedo",
-                str(self._task_dir(marigold_albedo) / "albedo.npy"),
-                "--marigold-albedo-meta",
-                str(self._task_dir(marigold_albedo) / "meta.json"),
+                "--observed-geometry-meta",
+                str(self._task_dir(observed) / "observed_geometry_meta.json"),
             ]
-            dependencies["marigold_albedo"] = self._task_key(marigold_albedo)
+            dependencies["observed_geometry"] = self._task_key(observed)
+
+        if depth_pro2 is not None:
+            dependencies["depth_pro2"] = self._task_key(depth_pro2)
+
+        for modality, task, filename in (
+            ("depth", marigold_depth, "depth.npy"),
+            ("normal", marigold_normal, "normal.npy"),
+            ("albedo", marigold_albedo, "albedo.npy"),
+        ):
+            if task is None:
+                continue
+            argv += [
+                f"--marigold-{modality}", str(self._task_dir(task) / filename),
+                f"--marigold-{modality}-meta", str(self._task_dir(task) / "meta.json"),
+            ]
+            dependencies[f"marigold_{modality}"] = self._task_key(task)
 
         return [Task(
             name="appearance.pack",
@@ -680,7 +864,8 @@ class Baker:
             outputs=["asset.sapp", "appearance_manifest.json"],
             signature={
                 "provider": "human_asset_baker",
-                "worker": "appearance_pack.v1",
+                "worker": "appearance_pack.v2",
+                "geometry_engine": self.job.geometry_engine,
                 "dependencies": dependencies,
             },
         )]

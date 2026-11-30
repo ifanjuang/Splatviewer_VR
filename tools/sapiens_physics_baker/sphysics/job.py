@@ -43,6 +43,37 @@ class Job:
         return dict(self.raw.get("appearance") or {})
 
     @property
+    def geometry(self) -> dict[str, Any]:
+        return dict(self.raw.get("geometry") or {})
+
+    @property
+    def geometry_engine(self) -> str:
+        engine = str(self.geometry.get("engine", "sapiens")).strip().lower()
+        aliases = {
+            "sapiens2": "sapiens",
+            "pointmap": "sapiens",
+            "sharp": "ml_sharp",
+            "ml-sharp": "ml_sharp",
+            "mlsharp": "ml_sharp",
+        }
+        engine = aliases.get(engine, engine)
+        if engine not in {"sapiens", "ml_sharp"}:
+            raise JobError(f"Unsupported geometry.engine: {engine!r}")
+        return engine
+
+    @property
+    def depth_pro2(self) -> dict[str, Any]:
+        return dict(self.raw.get("depth_pro2") or {})
+
+    @property
+    def ml_sharp(self) -> dict[str, Any]:
+        return dict(self.raw.get("ml_sharp") or {})
+
+    @property
+    def scale(self) -> dict[str, Any]:
+        return dict(self.raw.get("scale") or {})
+
+    @property
     def sapiens(self) -> dict[str, Any]:
         return dict(self.raw.get("sapiens") or {})
 

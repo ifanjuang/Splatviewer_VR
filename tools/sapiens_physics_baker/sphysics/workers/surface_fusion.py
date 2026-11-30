@@ -25,6 +25,7 @@ def emit(event: str, **payload) -> None:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser()
     p.add_argument("--pointmap", required=True)
+    p.add_argument("--pointmap-meta", default=None)
     p.add_argument("--segmentation", required=True)
     p.add_argument("--labels", required=True)
     p.add_argument("--normal", default=None)
@@ -133,6 +134,17 @@ def main() -> int:
     pm = np.load(args.pointmap)
     xyz = np.asarray(pm["xyz"], dtype=np.float32)
     h, w = xyz.shape[:2]
+    provider_agreement = (
+        np.asarray(pm["provider_agreement"], dtype=np.float32)
+        if "provider_agreement" in pm
+        else np.ones((h, w), dtype=np.float32)
+    )
+    if provider_agreement.shape != (h, w):
+        provider_agreement = resize_scalar(provider_agreement, h, w, cv2)
+
+    pointmap_meta = {}
+    if args.pointmap_meta and Path(args.pointmap_meta).is_file():
+        pointmap_meta = json.loads(Path(args.pointmap_meta).read_text(encoding="utf-8"))
 
     seg = np.load(args.segmentation)
     probs = resize_probs(np.asarray(seg["probabilities"]), h, w, cv2, np)
@@ -217,7 +229,15 @@ def main() -> int:
     c_local = np.exp(-np.maximum(0.0, local_rel / (baseline * 4.0) - 1.0))
     c_sem = np.sqrt(np.clip(maxprob, 0.0, 1.0))
     c_fg = np.sqrt(np.clip(p_fg * alpha, 0.0, 1.0))
-    geometry_conf = np.clip(normal_agreement * c_local * c_sem * c_fg, 0.0, 1.0)
+    geometry_conf = np.clip(
+        normal_agreement
+        * c_local
+        * c_sem
+        * c_fg
+        * np.sqrt(np.clip(provider_agreement, 0.0, 1.0)),
+        0.0,
+        1.0,
+    )
     geometry_conf[~foreground] = 0.0
 
     emit("phase", phase="mesh", progress=0.5, foreground_pixels=int(foreground.sum()), baseline_rel_edge=baseline)
@@ -286,6 +306,7 @@ def main() -> int:
         normal_sapiens=n_head[foreground].astype(np.float16),
         normal_agreement=normal_agreement[foreground].astype(np.float16),
         geometry_confidence=geometry_conf[foreground].astype(np.float16),
+        provider_agreement=provider_agreement[foreground].astype(np.float16),
         semantic_label=labels[foreground].astype(np.uint8),
         semantic_probabilities=probs_hwc[foreground].astype(np.float16),
         semantic_entropy=entropy[foreground].astype(np.float16),
@@ -295,7 +316,12 @@ def main() -> int:
 
     meta = {
         "schema": "sphysics.surface_mesh.v1",
-        "source_representation": "Sapiens2 pointmap organized raster",
+        "source_representation": pointmap_meta.get(
+            "source_representation",
+            "Observed camera-space XYZ raster",
+        ),
+        "geometry_engine": pointmap_meta.get("geometry_engine"),
+        "metric_source": pointmap_meta.get("metric_source"),
         "raster_size_hw": [int(h), int(w)],
         "vertex_count": int(foreground.sum()),
         "triangle_count": int(len(faces)),

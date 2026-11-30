@@ -14,28 +14,28 @@
       "segmentation": {
         "enabled": true,
         "config": "Q:/AI/sapiens2/sapiens/dense/configs/seg/shutterstock_goliath/sapiens2_1b_seg_shutterstock_goliath-1024x768.py",
-        "checkpoint": "Q:/AI/models/sapiens2/seg_1b.pth"
+        "checkpoint": "Q:/AI/models/sapiens2/seg/sapiens2_1b_seg.safetensors"
       },
       "matting": {
         "enabled": true,
         "config": "Q:/AI/sapiens2/sapiens/dense/configs/matting/gss_p3m_metasim/sapiens2_1b_matting_gss_p3m_metasim-1024x768.py",
-        "checkpoint": "Q:/AI/models/sapiens2/matting_1b.pth"
+        "checkpoint": "Q:/AI/models/sapiens2/matting/sapiens2_1b_matting.safetensors"
       },
       "pointmap": {
         "enabled": true,
         "config": "Q:/AI/sapiens2/sapiens/dense/configs/pointmap/render_people/sapiens2_1b_pointmap_render_people-1024x768.py",
-        "checkpoint": "Q:/AI/models/sapiens2/pointmap_1b.pth"
+        "checkpoint": "Q:/AI/models/sapiens2/pointmap/sapiens2_1b_pointmap.safetensors"
       },
       "normal": {
         "enabled": true,
         "config": "Q:/AI/sapiens2/sapiens/dense/configs/normal/metasim_render_people/sapiens2_1b_normal_metasim_render_people-1024x768.py",
-        "checkpoint": "Q:/AI/models/sapiens2/normal_1b.pth"
+        "checkpoint": "Q:/AI/models/sapiens2/normal/sapiens2_1b_normal.safetensors"
       }
     },
     "pose": {
       "enabled": true,
       "config": "Q:/AI/sapiens2/sapiens/pose/configs/keypoints308/shutterstock_goliath_3po/sapiens2_1b_keypoints308_shutterstock_goliath_3po-1024x768.py",
-      "checkpoint": "Q:/AI/models/sapiens2/pose_1b.pth"
+      "checkpoint": "Q:/AI/models/sapiens2/pose/sapiens2_1b_pose.safetensors"
     }
   },
   "surface_fusion": {
@@ -124,5 +124,29 @@
       "sam3d_body_mhr",
       "sapiens_pose_prior"
     ]
+  },
+  "geometry": {
+    "engine": "sapiens",
+    "sapiens_pointmap_auxiliary": false,
+    "dp2_macro_weight": 0.65,
+    "sapiens_detail_strength": 0.35,
+    "detail_sigma_px": 3
+  },
+  "depth_pro2": {
+    "enabled": false,
+    "model": "depthpro2-h",
+    "precision": "auto",
+    "runtime": {
+      "python": "Q:/AI/envs/depth-pro-2/python.exe",
+      "cwd": "Q:/AI/ml-depth-pro-2"
+    }
+  },
+  "ml_sharp": {
+    "enabled": true,
+    "checkpoint": "Q:/AI/models/ml-sharp/sharp_2572gikvuh.pt",
+    "runtime": {
+      "python": "Q:/AI/envs/ml-sharp/python.exe",
+      "cwd": "Q:/AI/ml-sharp"
+    }
   }
 }
