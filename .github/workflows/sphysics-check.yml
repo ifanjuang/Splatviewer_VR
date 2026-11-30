@@ -9,9 +9,22 @@ on:
       - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.h"
       - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.cpp"
       - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensAppearance*.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/HumanAssetAppearanceActor.*"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SplatLabGameMode.*"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/GuwinstonRenderer.*"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/ISplatRenderer.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/Splatviewer.Build.cs"
       - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.h"
       - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensPhysics*.cpp"
       - "projects/Splatviewer_UE/Source/Splatviewer/**/SapiensAppearance*.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/HumanAssetAppearanceActor.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/HumanAssetAppearanceActor.cpp"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SplatLabGameMode.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/SplatLabGameMode.cpp"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/GuwinstonRenderer.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/GuwinstonRenderer.cpp"
+      - "projects/Splatviewer_UE/Source/Splatviewer/**/ISplatRenderer.h"
+      - "projects/Splatviewer_UE/Source/Splatviewer/Splatviewer.Build.cs"
       - "projects/Splatviewer_UE/SapiensPhysicsRuntimeFormat.md"
       - ".github/workflows/sphysics-check.yml"
   pull_request:
@@ -49,6 +62,23 @@ jobs:
               "SapiensPhysicsRuntimeAsset.h"
           ).read_text(encoding="utf-8")
 
+          appearance = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Private/"
+              "HumanAssetAppearanceActor.cpp"
+          ).read_text(encoding="utf-8")
+          gamemode = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Private/"
+              "SplatLabGameMode.cpp"
+          ).read_text(encoding="utf-8")
+          renderer = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Private/"
+              "GuwinstonRenderer.cpp"
+          ).read_text(encoding="utf-8")
+          renderer_api = Path(
+              "projects/Splatviewer_UE/Source/Splatviewer/Public/"
+              "ISplatRenderer.h"
+          ).read_text(encoding="utf-8")
+
           assert 'Escaped.ReplaceInline(TEXT("\\\""), TEXT("\\\\\\\""));' in subsystem
           assert 'FString::Printf(TEXT("\\\"%s\\\""), *Escaped)' in subsystem
           assert "PipeBuffer.FindChar(TEXT('\\n'), Newline)" in subsystem
@@ -65,6 +95,27 @@ jobs:
           assert "enum class EHumanAssetRuntimeKind" in header
           assert "GetGlobalScaleFactor" in header
           assert "GetNativeGeometryPath" in header
+
+          # Appearance renderer contracts.
+          assert "double(P.Z) * MetersToCentimeters" in appearance
+          assert "double(P.X) * MetersToCentimeters" in appearance
+          assert "-double(P.Y) * MetersToCentimeters" in appearance
+          assert "SetVertexColorSpaceTransformMode" in appearance
+          assert "GEngine->VertexColorMaterial" in appearance
+          assert "Request.UniformSourceScale = RuntimeAsset.GetGlobalScaleFactor()" in appearance
+
+          # Guwinston owns native PLY meter->cm / source-axis import; only the
+          # uniform Scale Lock multiplier is applied at actor placement.
+          assert "UnitScale=Request.UniformSourceScale" in renderer
+          assert "T.SetScale3D(T.GetScale3D()*UnitScale)" in renderer
+          assert "UniformSourceScale" in renderer_api
+          assert "MetersPerSourceUnit" not in renderer_api
+
+          # Appearance is a first-class lab input and takes precedence over a
+          # direct splat argument.
+          assert 'TEXT("Appearance=")' in gamemode
+          assert "-Appearance takes precedence over -Splat" in gamemode
+          assert "LoadAppearanceAsset" in gamemode
 
           print("Unreal Human Asset bridge static checks passed")
           PY
