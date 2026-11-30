@@ -81,6 +81,60 @@ jobs:
           assert "mhr.refine" not in names
           assert "physics.proxy" not in names
           assert "runtime.pack" not in names
+          assert "sapiens.pointmap" in names
+          assert "geometry.observed" in names
+          assert "fusion.surface" in names
+          assert "geometry.ml_sharp" not in names
+          assert "geometry.depth_pro2" not in names
+
+          raw_sap_dp2 = json.loads(json.dumps(raw))
+          raw_sap_dp2["depth_pro2"]["enabled"] = True
+          raw_sap_dp2["depth_pro2"]["runtime"]["python"] = sys.executable
+          sap_dp2_names = [
+              task.name
+              for task in Baker(
+                  Job(path=root / "job-sap-dp2.json", raw=raw_sap_dp2),
+                  dry_run=True,
+              ).build_tasks()
+          ]
+          assert "sapiens.pointmap" in sap_dp2_names
+          assert "geometry.depth_pro2" in sap_dp2_names
+          assert "geometry.observed" in sap_dp2_names
+          assert "fusion.surface" in sap_dp2_names
+
+          raw_sharp = json.loads(json.dumps(raw))
+          raw_sharp["geometry"]["engine"] = "ml_sharp"
+          raw_sharp["ml_sharp"]["runtime"]["python"] = sys.executable
+          raw_sharp["depth_pro2"]["enabled"] = False
+          sharp_names = [
+              task.name
+              for task in Baker(
+                  Job(path=root / "job-sharp.json", raw=raw_sharp),
+                  dry_run=True,
+              ).build_tasks()
+          ]
+          assert "geometry.ml_sharp" in sharp_names
+          assert "sapiens.pointmap" not in sharp_names
+          assert "geometry.depth_pro2" not in sharp_names
+          assert "geometry.observed" not in sharp_names
+          assert "fusion.surface" not in sharp_names
+          assert "appearance.pack" in sharp_names
+
+          raw_sharp_dp2 = json.loads(json.dumps(raw_sharp))
+          raw_sharp_dp2["depth_pro2"]["enabled"] = True
+          raw_sharp_dp2["depth_pro2"]["runtime"]["python"] = sys.executable
+          sharp_dp2_names = [
+              task.name
+              for task in Baker(
+                  Job(path=root / "job-sharp-dp2.json", raw=raw_sharp_dp2),
+                  dry_run=True,
+              ).build_tasks()
+          ]
+          assert "geometry.ml_sharp" in sharp_dp2_names
+          assert "geometry.depth_pro2" in sharp_dp2_names
+          assert "geometry.observed" in sharp_dp2_names
+          assert "fusion.surface" in sharp_dp2_names
+          assert "sapiens.pointmap" not in sharp_dp2_names
 
           raw_physics = json.loads(json.dumps(raw))
           raw_physics["physics"]["enabled"] = True
@@ -143,6 +197,7 @@ jobs:
               normal_sapiens=np.array([[0, 0, -1]] * 3, dtype=np.float16),
               normal_agreement=np.ones(3, dtype=np.float16),
               geometry_confidence=np.ones(3, dtype=np.float16),
+              provider_agreement=np.ones(3, dtype=np.float16),
               semantic_label=np.array([22, 22, 22], dtype=np.uint8),
               semantic_entropy=np.zeros(3, dtype=np.float16),
               alpha=np.ones(3, dtype=np.float16),
@@ -176,6 +231,7 @@ jobs:
               str(appearance_worker),
               "--surface", str(surface),
               "--surface-meta", str(root / "surface.json"),
+              "--geometry-engine", "sapiens",
               "--source-image", str(source),
               "--source-sha256", "0" * 64,
               "--output-dir", str(appearance_out),
@@ -196,6 +252,36 @@ jobs:
           )
           assert appearance_manifest["schema"] == "humanasset.appearance.v1"
           assert appearance_manifest["physics_required"] is False
+          assert appearance_manifest["geometry_engine"] == "sapiens"
+
+          native_ply = root / "gaussians.ply"
+          native_ply.write_bytes(b"ply\nformat ascii 1.0\nend_header\n")
+          native_meta = root / "sharp-meta.json"
+          native_meta.write_text(
+              json.dumps({
+                  "representation": "3d_gaussian_splats",
+                  "metric": True,
+                  "camera_convention": "OpenCV",
+              }),
+              encoding="utf-8",
+          )
+          native_out = root / "appearance-sharp"
+          subprocess.check_call([
+              sys.executable,
+              str(appearance_worker),
+              "--geometry-engine", "ml_sharp",
+              "--native-geometry", str(native_ply),
+              "--native-geometry-meta", str(native_meta),
+              "--source-image", str(source),
+              "--source-sha256", "0" * 64,
+              "--output-dir", str(native_out),
+          ])
+          native_manifest = json.loads(
+              (native_out / "appearance_manifest.json").read_text(encoding="utf-8")
+          )
+          assert native_manifest["geometry_engine"] == "ml_sharp"
+          assert native_manifest["native_geometry"]["sha256"]
+          assert native_manifest["surface_metadata"] is None
 
           out = root / "physics-out"
           physics_worker = Path(
