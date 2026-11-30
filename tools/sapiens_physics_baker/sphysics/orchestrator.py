@@ -724,6 +724,9 @@ class Baker:
             "--max-observed-controllers", str(int(spec.get("max_observed_controllers", 8000))),
             "--uv-cost-weight", str(float(spec.get("uv_cost_weight", 0.25))),
         ]
+        mechanical_profile = spec.get("mechanical_profile")
+        if mechanical_profile:
+            argv += ["--mechanical-profile", str(mechanical_profile)]
 
         return [Task(
             name="physics.proxy",
@@ -735,6 +738,11 @@ class Baker:
                 "provider": "sphysics",
                 "worker": "physics_proxy.v1",
                 "mhr_assets_dir": lightweight_path_fingerprint(assets_dir),
+                "mechanical_profile": (
+                    lightweight_path_fingerprint(mechanical_profile)
+                    if mechanical_profile
+                    else "mhr_rig_priors"
+                ),
                 "mhr_refine_cache_key": self._task_key(refine),
                 "alignment_cache_key": self._task_key(alignment),
                 "surface_cache_key": self._task_key(fusion),
@@ -745,6 +753,7 @@ class Baker:
                     "controller_cell_px": int(spec.get("controller_cell_px", 12)),
                     "max_observed_controllers": int(spec.get("max_observed_controllers", 8000)),
                     "uv_cost_weight": float(spec.get("uv_cost_weight", 0.25)),
+                    "correspondence": "projected_mhr_zbuffer_then_fallback",
                 },
             },
         )]
