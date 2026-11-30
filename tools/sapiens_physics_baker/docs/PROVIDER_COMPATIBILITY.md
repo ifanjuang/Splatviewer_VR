@@ -55,6 +55,29 @@ Matting:
 - 1B released head;
 - alpha is foreground opacity, not a generic model-confidence value.
 
+Sapiens2 Albedo publication status:
+- the Sapiens2 paper explicitly post-trains and evaluates diffuse RGB albedo estimation in [0,1];
+- the paper reports Sapiens2-0.4B/0.8B/1B/5B albedo results and shows a 1B 1024x768 example;
+- the current public Sapiens2 Model Zoo does not expose an Albedo checkpoint/head;
+- therefore the baker must not guess the unreleased task-head API.
+
+Current provider rule:
+
+    appearance.albedo.provider = auto
+
+resolves to:
+
+    verified Sapiens2 Albedo provider, when configured
+        else
+    Marigold V2 Albedo
+
+The packed runtime contract is provider-neutral:
+
+    render.albedo
+
+with provider/color-space provenance stored in the .sapp manifest.
+
+
 ## Depth Pro 2
 
 Upstream:
