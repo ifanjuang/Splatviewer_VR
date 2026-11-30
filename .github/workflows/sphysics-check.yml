@@ -76,6 +76,7 @@ jobs:
           appearance_job = Job(path=root / "job.json", raw=raw)
           names = [task.name for task in Baker(appearance_job, dry_run=True).build_tasks()]
           assert "appearance.pack" in names
+          assert "scale.lock" in names
           assert "sapiens.pose" not in names
           assert "sam3d_body.initial_mhr" not in names
           assert "mhr.refine" not in names
@@ -136,6 +137,19 @@ jobs:
           assert "fusion.surface" in sharp_dp2_names
           assert "sapiens.pointmap" not in sharp_dp2_names
 
+          raw_height = json.loads(json.dumps(raw))
+          raw_height["scale"]["user_height_m"] = 1.78
+          height_names = [
+              task.name
+              for task in Baker(
+                  Job(path=root / "job-height.json", raw=raw_height),
+                  dry_run=True,
+              ).build_tasks()
+          ]
+          assert "sapiens.pose" in height_names
+          assert "scale.lock" in height_names
+          assert "sam3d_body.initial_mhr" not in height_names
+
           raw_physics = json.loads(json.dumps(raw))
           raw_physics["physics"]["enabled"] = True
           raw_physics["sam3d_body"]["runtime"]["python"] = sys.executable
@@ -154,12 +168,62 @@ jobs:
           assert "sapiens.pose" in physics_names
           assert "sam3d_body.initial_mhr" in physics_names
           assert "mhr.refine" in physics_names
+          assert "scale.lock" in physics_names
           assert "physics.proxy" in physics_names
           assert "runtime.pack" in physics_names
 
           print("Human Asset Baker lightweight checks passed")
           PY
 
+
+      - name: Smoke-test user-height Scale Lock
+        env:
+          PYTHONPATH: tools/sapiens_physics_baker
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          import numpy as np
+
+          root = Path(tempfile.mkdtemp(prefix="humanasset-scale-"))
+          np.savez(
+              root / "mhr_final.npz",
+              neutral_stature_m=np.array([1.75], dtype=np.float32),
+          )
+          np.savez(
+              root / "alignment.npz",
+              scale=np.array([1.0], dtype=np.float32),
+          )
+
+          worker = Path(
+              "tools/sapiens_physics_baker/sphysics/workers/scale_lock.py"
+          )
+          out = root / "out"
+          subprocess.check_call([
+              sys.executable,
+              str(worker),
+              "--geometry-engine", "sapiens",
+              "--mhr-final", str(root / "mhr_final.npz"),
+              "--alignment", str(root / "alignment.npz"),
+              "--user-height-m", "1.80",
+              "--require-resolved",
+              "--output-dir", str(out),
+          ])
+
+          result = json.loads(
+              (out / "scale_lock.json").read_text(encoding="utf-8")
+          )
+          assert result["locked"] is True
+          assert result["status"] == "user_calibrated"
+          assert result["primary_source"] == "user_height"
+          assert abs(result["global_scale_factor"] - (1.80 / 1.75)) < 1e-5
+          assert len(result["scale_hash"]) == 64
+          print("User-height Scale Lock smoke test passed")
+          PY
 
       - name: Smoke-test Appearance and Physics containers
         env:
@@ -221,6 +285,23 @@ jobs:
 
           source = root / "source.jpg"
           source.write_bytes(b"synthetic-source")
+          scale_lock = root / "scale_lock.json"
+          scale_lock.write_text(
+              json.dumps({
+                  "schema": "humanasset.scale_lock.v1",
+                  "locked": True,
+                  "status": "user_calibrated",
+                  "global_scale_factor": 1.25,
+                  "meters_per_input_unit": 1.25,
+                  "confidence": 1.0,
+                  "primary_source": "user_height",
+                  "used_sources": ["user_height"],
+                  "relative_spread": 0.0,
+                  "warnings": [],
+                  "scale_hash": "1" * 64,
+              }),
+              encoding="utf-8",
+          )
 
           appearance_out = root / "appearance"
           appearance_worker = Path(
@@ -232,6 +313,7 @@ jobs:
               "--surface", str(surface),
               "--surface-meta", str(root / "surface.json"),
               "--geometry-engine", "sapiens",
+              "--scale-lock", str(scale_lock),
               "--source-image", str(source),
               "--source-sha256", "0" * 64,
               "--output-dir", str(appearance_out),
@@ -253,6 +335,23 @@ jobs:
           assert appearance_manifest["schema"] == "humanasset.appearance.v1"
           assert appearance_manifest["physics_required"] is False
           assert appearance_manifest["geometry_engine"] == "sapiens"
+          assert appearance_manifest["scale"]["global_scale_factor"] == 1.25
+
+          vertex_chunk = next(
+              chunk for chunk in appearance_manifest["chunks"]
+              if chunk["name"] == "surface.vertices"
+          )
+          vertices_scaled = np.frombuffer(
+              appearance_data[
+                  vertex_chunk["offset"]:
+                  vertex_chunk["offset"] + vertex_chunk["nbytes"]
+              ],
+              dtype="<f4",
+          ).reshape(vertex_chunk["shape"])
+          assert np.allclose(
+              vertices_scaled,
+              np.array([[0, 0, 1.25], [1.25, 0, 1.25], [0, 1.25, 1.25]], dtype=np.float32),
+          )
 
           native_ply = root / "gaussians.ply"
           native_ply.write_bytes(b"ply\nformat ascii 1.0\nend_header\n")
@@ -270,6 +369,7 @@ jobs:
               sys.executable,
               str(appearance_worker),
               "--geometry-engine", "ml_sharp",
+              "--scale-lock", str(scale_lock),
               "--native-geometry", str(native_ply),
               "--native-geometry-meta", str(native_meta),
               "--source-image", str(source),
@@ -281,6 +381,7 @@ jobs:
           )
           assert native_manifest["geometry_engine"] == "ml_sharp"
           assert native_manifest["native_geometry"]["sha256"]
+          assert native_manifest["native_geometry"]["global_scale_factor"] == 1.25
           assert native_manifest["surface_metadata"] is None
 
           out = root / "physics-out"
@@ -299,6 +400,7 @@ jobs:
               "--source-image", str(source),
               "--source-sha256", "0" * 64,
               "--appearance-asset", str(appearance_out / "asset.sapp"),
+              "--scale-lock", str(scale_lock),
               "--output-dir", str(out),
           ])
 
@@ -317,6 +419,7 @@ jobs:
           assert manifest["schema"] == "sphysics.runtime.v1"
           assert manifest["appearance"]["schema"] == "humanasset.appearance.v1"
           assert len(manifest["appearance"]["sha256"]) == 64
+          assert manifest["scale"]["global_scale_factor"] == 1.25
 
           names = set()
           for chunk in manifest["chunks"]:
