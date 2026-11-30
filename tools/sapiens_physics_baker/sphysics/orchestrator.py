@@ -138,6 +138,14 @@ class Baker:
         sapiens_albedo = sapiens_albedo_tasks[0] if sapiens_albedo_tasks else None
         albedo_provider = self._resolve_albedo_provider(sapiens_albedo)
 
+        genesis9_roughness_tasks = self._build_genesis9_roughness_task()
+        genesis9_roughness = (
+            genesis9_roughness_tasks[0] if genesis9_roughness_tasks else None
+        )
+        roughness_provider = self._resolve_roughness_provider(
+            genesis9_roughness
+        )
+
         marigold_tasks: list[Task] = []
         marigold_by_name: dict[str, Task] = {}
         for modality in ("depth", "normal", "albedo"):
@@ -160,6 +168,8 @@ class Baker:
             render_priors,
             sapiens_albedo,
             albedo_provider,
+            genesis9_roughness,
+            roughness_provider,
             marigold_by_name.get("marigold.depth"),
             marigold_by_name.get("marigold.normal"),
             marigold_by_name.get("marigold.albedo"),
@@ -177,6 +187,7 @@ class Baker:
         tasks.extend(structural_tasks)
         tasks.extend(scale_tasks)
         tasks.extend(sapiens_albedo_tasks)
+        tasks.extend(genesis9_roughness_tasks)
         tasks.extend(marigold_tasks)
         tasks.extend(appearance_tasks)
 
@@ -324,6 +335,69 @@ class Baker:
 
         # Auto: prefer a verified Sapiens2 provider, otherwise Marigold.
         return "sapiens" if sapiens_albedo is not None else "marigold"
+
+    def _build_genesis9_roughness_task(self) -> list[Task]:
+        """
+        Optional verified Genesis 9 roughness-transfer provider.
+
+        The provider contract is intentionally external until the canonical
+        Genesis9->MHR bridge is implemented in-tree. It must output a linear
+        roughness raster in [0,1] aligned through source-normalized UV, plus
+        provenance metadata. Auto mode falls back to the Sapiens semantic prior.
+        """
+        appearance = self.job.appearance
+        roughness_cfg = dict(appearance.get("roughness") or {})
+        provider = str(roughness_cfg.get("provider", "auto")).strip().lower()
+        if provider not in {"auto", "genesis9", "semantic", "none"}:
+            raise ValueError(
+                f"Unsupported appearance.roughness.provider: {provider!r}"
+            )
+        if provider in {"semantic", "none"}:
+            return []
+
+        spec = dict(roughness_cfg.get("genesis9") or {})
+        command = spec.get("command")
+        if not command:
+            if provider == "genesis9":
+                raise ValueError(
+                    "appearance.roughness.provider='genesis9' requires a "
+                    "verified Genesis 9 roughness-transfer command. Auto mode "
+                    "uses the Sapiens semantic fallback when none is configured."
+                )
+            return []
+
+        task = self._build_external_task("genesis9.roughness", spec)
+        if task:
+            task[0].outputs = ["roughness.npy", "roughness_meta.json"]
+            task[0].signature["provider"] = "genesis9"
+            task[0].signature["contract"] = (
+                "linear_roughness_0_1_source_uv_after_genesis9_to_mhr_transfer"
+            )
+        return task
+
+    def _resolve_roughness_provider(
+        self,
+        genesis9_roughness: Task | None,
+    ) -> str:
+        appearance = self.job.appearance
+        roughness_cfg = dict(appearance.get("roughness") or {})
+        requested = str(
+            roughness_cfg.get("provider", "auto")
+        ).strip().lower()
+
+        if requested == "none":
+            return "none"
+        if requested == "semantic":
+            return "semantic"
+        if requested == "genesis9":
+            if genesis9_roughness is None:
+                raise ValueError(
+                    "Genesis 9 Roughness was explicitly requested but no "
+                    "verified transfer provider is configured."
+                )
+            return "genesis9"
+
+        return "genesis9" if genesis9_roughness is not None else "semantic"
 
     def _build_ml_sharp_task(self) -> list[Task]:
         if self.job.geometry_engine != "ml_sharp":
@@ -1078,6 +1152,8 @@ class Baker:
         render_priors: Task | None,
         sapiens_albedo: Task | None,
         albedo_provider: str,
+        genesis9_roughness: Task | None,
+        roughness_provider: str,
         marigold_depth: Task | None,
         marigold_normal: Task | None,
         marigold_albedo: Task | None,
@@ -1145,7 +1221,24 @@ class Baker:
             ]
             dependencies["render_priors"] = self._task_key(render_priors)
 
-        argv += ["--albedo-provider", albedo_provider]
+        argv += [
+            "--albedo-provider", albedo_provider,
+            "--roughness-provider", roughness_provider,
+        ]
+
+        if genesis9_roughness is not None:
+            argv += [
+                "--genesis9-roughness",
+                str(self._task_dir(genesis9_roughness) / "roughness.npy"),
+                "--genesis9-roughness-meta",
+                str(
+                    self._task_dir(genesis9_roughness)
+                    / "roughness_meta.json"
+                ),
+            ]
+            dependencies["genesis9_roughness"] = self._task_key(
+                genesis9_roughness
+            )
 
         if sapiens_albedo is not None:
             argv += [
@@ -1177,10 +1270,11 @@ class Baker:
             outputs=["asset.sapp", "appearance_manifest.json"],
             signature={
                 "provider": "human_asset_baker",
-                "worker": "appearance_pack.v4",
+                "worker": "appearance_pack.v5",
                 "geometry_engine": self.job.geometry_engine,
                 "dependencies": dependencies,
                 "albedo_provider": albedo_provider,
+                "roughness_provider": roughness_provider,
             },
         )]
 
