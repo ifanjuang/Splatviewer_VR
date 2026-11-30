@@ -88,8 +88,15 @@ struct FSapiensPhysicsBakerStatus
     UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
     FString ManifestPath;
 
+    // Transitional "best available" asset path: Physics when present, otherwise Appearance.
     UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
     FString RuntimeAssetPath;
+
+    UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
+    FString AppearanceAssetPath;
+
+    UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
+    FString PhysicsAssetPath;
 
     UPROPERTY(BlueprintReadOnly, Category="Sapiens Physics")
     FString Error;

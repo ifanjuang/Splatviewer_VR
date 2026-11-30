@@ -4,12 +4,19 @@
 #include "Containers/ArrayView.h"
 
 /**
- * Metadata for one raw chunk inside a .sphys runtime container.
+ * Metadata for one raw chunk inside a Human Asset (.sapp/.sphys) runtime container.
  *
  * The file format is intentionally simple: all data is uncompressed,
  * little-endian and C-order. The JSON manifest at the end of the file
  * records dtype, shape, byte offset and byte size for every chunk.
  */
+enum class EHumanAssetRuntimeKind : uint8
+{
+    Unknown,
+    Appearance,
+    Physics
+};
+
 struct SPLATVIEWER_API FSapiensPhysicsRuntimeChunk
 {
     FName Name;
@@ -22,7 +29,9 @@ struct SPLATVIEWER_API FSapiensPhysicsRuntimeChunk
 };
 
 /**
- * Validated in-memory view of one .sphys container.
+ * Validated in-memory view of one Human Asset container. The transitional
+ * class name is retained for source compatibility while it now accepts both
+ * .sapp and .sphys containers.
  *
  * This class owns the whole file buffer so raw chunk pointers remain valid
  * for the lifetime of the instance.
@@ -36,8 +45,15 @@ public:
     bool IsLoaded() const { return bLoaded; }
     const FString& GetFilePath() const { return LoadedFilePath; }
     const FString& GetManifestJson() const { return ManifestJson; }
+    EHumanAssetRuntimeKind GetKind() const { return Kind; }
+    const FString& GetSchema() const { return Schema; }
     const FString& GetSourceImagePath() const { return SourceImagePath; }
     const FString& GetSourceSha256() const { return SourceSha256; }
+    const FString& GetGeometryEngine() const { return GeometryEngine; }
+    const FString& GetNativeGeometryPath() const { return NativeGeometryPath; }
+    const FString& GetScaleStatus() const { return ScaleStatus; }
+    const FString& GetScaleHash() const { return ScaleHash; }
+    double GetGlobalScaleFactor() const { return GlobalScaleFactor; }
     const TArray<FString>& GetJointNames() const { return JointNames; }
 
     const FSapiensPhysicsRuntimeChunk* FindChunk(FName Name) const;
@@ -182,8 +198,15 @@ private:
     bool bLoaded = false;
     FString LoadedFilePath;
     FString ManifestJson;
+    EHumanAssetRuntimeKind Kind = EHumanAssetRuntimeKind::Unknown;
+    FString Schema;
     FString SourceImagePath;
     FString SourceSha256;
+    FString GeometryEngine;
+    FString NativeGeometryPath;
+    FString ScaleStatus;
+    FString ScaleHash;
+    double GlobalScaleFactor = 1.0;
 
     TArray<uint8> Storage;
     TMap<FName, FSapiensPhysicsRuntimeChunk> Chunks;

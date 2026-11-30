@@ -107,8 +107,15 @@ void FSapiensPhysicsRuntimeAsset::Reset()
     bLoaded = false;
     LoadedFilePath.Reset();
     ManifestJson.Reset();
+    Kind = EHumanAssetRuntimeKind::Unknown;
+    Schema.Reset();
     SourceImagePath.Reset();
     SourceSha256.Reset();
+    GeometryEngine.Reset();
+    NativeGeometryPath.Reset();
+    ScaleStatus.Reset();
+    ScaleHash.Reset();
+    GlobalScaleFactor = 1.0;
     Storage.Reset();
     Chunks.Reset();
     JointNames.Reset();
@@ -132,21 +139,21 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
     OutError.Reset();
 
 #if !PLATFORM_LITTLE_ENDIAN
-    OutError = TEXT(".sphys v1 currently requires a little-endian runtime");
+    OutError = TEXT("Human Asset runtime containers currently require a little-endian runtime");
     return false;
 #endif
 
     const FString AbsolutePath = FPaths::ConvertRelativePathToFull(FilePath);
     if (!FFileHelper::LoadFileToArray(Storage, *AbsolutePath))
     {
-        OutError = FString::Printf(TEXT("Could not read .sphys file: %s"), *AbsolutePath);
+        OutError = FString::Printf(TEXT("Could not read Human Asset container: %s"), *AbsolutePath);
         Reset();
         return false;
     }
 
     if (Storage.Num() < static_cast<int32>(sizeof(FSphysicsFileHeader)))
     {
-        OutError = TEXT(".sphys file is smaller than its fixed header");
+        OutError = TEXT("Human Asset container is smaller than its fixed header");
         Reset();
         return false;
     }
@@ -154,10 +161,23 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
     FSphysicsFileHeader Header{};
     FMemory::Memcpy(&Header, Storage.GetData(), sizeof(Header));
 
-    static const ANSICHAR ExpectedMagic[8] = {'S','P','H','Y','S','0','0','1'};
-    if (FMemory::Memcmp(Header.Magic, ExpectedMagic, sizeof(ExpectedMagic)) != 0)
+    static const ANSICHAR PhysicsMagic[8] = {'S','P','H','Y','S','0','0','1'};
+    static const ANSICHAR AppearanceMagic[8] = {'S','A','P','P','0','0','0','1'};
+
+    FString ExpectedSchema;
+    if (FMemory::Memcmp(Header.Magic, PhysicsMagic, sizeof(PhysicsMagic)) == 0)
     {
-        OutError = TEXT("Invalid .sphys magic");
+        Kind = EHumanAssetRuntimeKind::Physics;
+        ExpectedSchema = TEXT("sphysics.runtime.v1");
+    }
+    else if (FMemory::Memcmp(Header.Magic, AppearanceMagic, sizeof(AppearanceMagic)) == 0)
+    {
+        Kind = EHumanAssetRuntimeKind::Appearance;
+        ExpectedSchema = TEXT("humanasset.appearance.v1");
+    }
+    else
+    {
+        OutError = TEXT("Invalid Human Asset container magic");
         Reset();
         return false;
     }
@@ -165,7 +185,7 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
     if (Header.Version != ExpectedVersion)
     {
         OutError = FString::Printf(
-            TEXT("Unsupported .sphys version %u; expected %u"),
+            TEXT("Unsupported Human Asset container version %u; expected %u"),
             Header.Version,
             ExpectedVersion
         );
@@ -175,7 +195,7 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
 
     if (Header.EndianMarker != ExpectedEndianMarker)
     {
-        OutError = TEXT(".sphys endian marker mismatch");
+        OutError = TEXT("Human Asset container endian marker mismatch");
         Reset();
         return false;
     }
@@ -184,7 +204,7 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
     if (Header.FileSize != ActualSize)
     {
         OutError = FString::Printf(
-            TEXT(".sphys file-size mismatch: header=%llu actual=%llu"),
+            TEXT("Human Asset container file-size mismatch: header=%llu actual=%llu"),
             static_cast<unsigned long long>(Header.FileSize),
             static_cast<unsigned long long>(ActualSize)
         );
@@ -195,7 +215,7 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
     if (Header.DataOffset != ExpectedHeaderSize)
     {
         OutError = FString::Printf(
-            TEXT("Unexpected .sphys data offset: %llu"),
+            TEXT("Unexpected Human Asset container data offset: %llu"),
             static_cast<unsigned long long>(Header.DataOffset)
         );
         Reset();
@@ -206,14 +226,14 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
         || Header.ManifestOffset > ActualSize
         || Header.ManifestSize > ActualSize - Header.ManifestOffset)
     {
-        OutError = TEXT(".sphys manifest bounds are invalid");
+        OutError = TEXT("Human Asset manifest bounds are invalid");
         Reset();
         return false;
     }
 
     if (Header.ManifestSize > static_cast<uint64>(MAX_int32))
     {
-        OutError = TEXT(".sphys manifest is too large");
+        OutError = TEXT("Human Asset manifest is too large");
         Reset();
         return false;
     }
@@ -231,18 +251,18 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
     const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(ManifestJson);
     if (!FJsonSerializer::Deserialize(Reader, Root) || !Root.IsValid())
     {
-        OutError = TEXT("Could not parse .sphys JSON manifest");
+        OutError = TEXT("Could not parse Human Asset JSON manifest");
         Reset();
         return false;
     }
 
-    FString Schema;
     if (!Root->TryGetStringField(TEXT("schema"), Schema)
-        || Schema != TEXT("sphysics.runtime.v1"))
+        || Schema != ExpectedSchema)
     {
         OutError = FString::Printf(
-            TEXT("Unsupported .sphys manifest schema: %s"),
-            *Schema
+            TEXT("Container schema %s does not match expected %s"),
+            *Schema,
+            *ExpectedSchema
         );
         Reset();
         return false;
@@ -276,6 +296,29 @@ bool FSapiensPhysicsRuntimeAsset::LoadFromFile(
         }
     }
 
+    Root->TryGetStringField(TEXT("geometry_engine"), GeometryEngine);
+
+    if (Root->HasTypedField<EJson::Object>(TEXT("native_geometry")))
+    {
+        const TSharedPtr<FJsonObject> NativeGeometry = Root->GetObjectField(TEXT("native_geometry"));
+        NativeGeometry->TryGetStringField(TEXT("path"), NativeGeometryPath);
+    }
+
+    if (Root->HasTypedField<EJson::Object>(TEXT("scale")))
+    {
+        const TSharedPtr<FJsonObject> Scale = Root->GetObjectField(TEXT("scale"));
+        Scale->TryGetStringField(TEXT("status"), ScaleStatus);
+        Scale->TryGetStringField(TEXT("scale_hash"), ScaleHash);
+
+        double ScaleFactor = 1.0;
+        if (Scale->TryGetNumberField(TEXT("global_scale_factor"), ScaleFactor)
+            && FMath::IsFinite(ScaleFactor)
+            && ScaleFactor > 0.0)
+        {
+            GlobalScaleFactor = ScaleFactor;
+        }
+    }
+
     LoadedFilePath = AbsolutePath;
     bLoaded = true;
     return true;
@@ -290,7 +333,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
 {
     if (!Root.IsValid() || !Root->HasTypedField<EJson::Array>(TEXT("chunks")))
     {
-        OutError = TEXT(".sphys manifest has no chunks array");
+        OutError = TEXT("Human Asset manifest has no chunks array");
         return false;
     }
 
@@ -301,7 +344,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
     {
         if (!Value.IsValid() || Value->Type != EJson::Object)
         {
-            OutError = TEXT(".sphys chunks array contains a non-object entry");
+            OutError = TEXT("Human Asset chunks array contains a non-object entry");
             return false;
         }
 
@@ -318,7 +361,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
             || !Object->TryGetNumberField(TEXT("nbytes"), NumBytesNumber)
             || !Object->HasTypedField<EJson::Array>(TEXT("shape")))
         {
-            OutError = TEXT("Malformed .sphys chunk descriptor");
+            OutError = TEXT("Malformed Human Asset chunk descriptor");
             return false;
         }
 
@@ -328,7 +371,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
             || !JsonNumberToUInt64(NumBytesNumber, NumBytes))
         {
             OutError = FString::Printf(
-                TEXT("Invalid offset/size for .sphys chunk %s"),
+                TEXT("Invalid offset/size for Human Asset chunk %s"),
                 *NameString
             );
             return false;
@@ -338,7 +381,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
         if (ElementSize == 0)
         {
             OutError = FString::Printf(
-                TEXT("Unsupported dtype %s in .sphys chunk %s"),
+                TEXT("Unsupported dtype %s in Human Asset chunk %s"),
                 *DType,
                 *NameString
             );
@@ -348,7 +391,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
         if (Offset % ExpectedChunkAlignment != 0)
         {
             OutError = FString::Printf(
-                TEXT(".sphys chunk %s is not %llu-byte aligned"),
+                TEXT("Human Asset chunk %s is not %llu-byte aligned"),
                 *NameString,
                 static_cast<unsigned long long>(ExpectedChunkAlignment)
             );
@@ -360,7 +403,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
             || NumBytes > ManifestOffset - Offset)
         {
             OutError = FString::Printf(
-                TEXT(".sphys chunk %s is outside the data region"),
+                TEXT("Human Asset chunk %s is outside the data region"),
                 *NameString
             );
             return false;
@@ -376,7 +419,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
         if (Chunks.Contains(Chunk.Name))
         {
             OutError = FString::Printf(
-                TEXT("Duplicate .sphys chunk name: %s"),
+                TEXT("Duplicate Human Asset chunk name: %s"),
                 *NameString
             );
             return false;
@@ -392,7 +435,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
             if (!ShapeValue.IsValid() || !ShapeValue->TryGetNumber(DimNumber))
             {
                 OutError = FString::Printf(
-                    TEXT("Invalid shape in .sphys chunk %s"),
+                    TEXT("Invalid shape in Human Asset chunk %s"),
                     *NameString
                 );
                 return false;
@@ -403,7 +446,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
                 || Dim > static_cast<uint64>(MAX_int64))
             {
                 OutError = FString::Printf(
-                    TEXT("Invalid shape dimension in .sphys chunk %s"),
+                    TEXT("Invalid shape dimension in Human Asset chunk %s"),
                     *NameString
                 );
                 return false;
@@ -414,7 +457,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
             if (!SafeMultiply(ElementCount, Dim, NextCount))
             {
                 OutError = FString::Printf(
-                    TEXT("Shape overflow in .sphys chunk %s"),
+                    TEXT("Shape overflow in Human Asset chunk %s"),
                     *NameString
                 );
                 return false;
@@ -435,7 +478,7 @@ bool FSapiensPhysicsRuntimeAsset::ValidateAndIndexManifest(
         ) || ExpectedBytes != NumBytes)
         {
             OutError = FString::Printf(
-                TEXT("Byte-size mismatch in .sphys chunk %s"),
+                TEXT("Byte-size mismatch in Human Asset chunk %s"),
                 *NameString
             );
             return false;

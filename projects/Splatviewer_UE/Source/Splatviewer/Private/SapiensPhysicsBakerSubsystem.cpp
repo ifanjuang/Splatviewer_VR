@@ -405,7 +405,17 @@ void USapiensPhysicsBakerSubsystem::HandleProtocolEvent(const FString& JsonPaylo
     {
         bSawJobComplete = true;
         Object->TryGetStringField(TEXT("manifest"), Status.ManifestPath);
+        Object->TryGetStringField(TEXT("appearance_asset"), Status.AppearanceAssetPath);
+        Object->TryGetStringField(TEXT("physics_asset"), Status.PhysicsAssetPath);
         Object->TryGetStringField(TEXT("runtime_asset"), Status.RuntimeAssetPath);
+
+        if (Status.RuntimeAssetPath.IsEmpty())
+        {
+            Status.RuntimeAssetPath = !Status.PhysicsAssetPath.IsEmpty()
+                ? Status.PhysicsAssetPath
+                : Status.AppearanceAssetPath;
+        }
+
         Status.OverallProgress = 1.0f;
         Status.TaskProgress = 1.0f;
     }
