@@ -18,6 +18,10 @@ HEADER_STRUCT = struct.Struct("<8sIIQQQQ16s")
 PHYSICS_ARRAYS = [
     "body_surface","body_soft","body_core","body_core_anchor","body_core_direction",
     "body_core_radius","body_region","body_soft_fraction","body_core_fraction",
+    "body_mechanical_structural_attachment","body_mechanical_jaw_attachment",
+    "body_mechanical_softness","body_mechanical_sliding",
+    "body_mechanical_volume_preservation","body_mechanical_damping",
+    "body_mechanical_max_displacement_fraction",
     "body_mass_weight","body_faces","body_edges","body_skin_indices","body_skin_weights",
     "joint_positions","joint_global_rotations","joint_local_rotations",
     "joint_local_rest_offset","joint_bone_length","joint_parent","joint_physics_parent",
@@ -27,6 +31,11 @@ PHYSICS_ARRAYS = [
     "observed_body_bind_vertex","observed_body_bind_face","observed_body_bind_barycentric",
     "observed_body_bind_point","observed_body_region","observed_skin_indices",
     "observed_skin_weights","observed_rest_offset",
+    "observed_binding_source","observed_correspondence_confidence",
+    "observed_mechanical_structural_attachment","observed_mechanical_jaw_attachment",
+    "observed_mechanical_softness","observed_mechanical_sliding",
+    "observed_mechanical_volume_preservation","observed_mechanical_damping",
+    "observed_mechanical_max_displacement_fraction",
 ]
 
 SURFACE_ARRAYS = [
