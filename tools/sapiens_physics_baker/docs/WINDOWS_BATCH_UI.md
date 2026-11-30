@@ -1,272 +1,176 @@
 # Windows Batch UI — Human Asset Baker
 
-## Purpose
+## Status
 
-Standalone Windows front-end for:
-- still-image Appearance generation;
-- folder/batch generation;
-- video Appearance generation;
-- optional structural completion;
-- optional still-image Physics.
+A functional PySide6 frontend is implemented.
 
-The UI remains ML-free. It creates jobs, manages queue/cache, launches isolated provider processes, parses progress/logs, and previews results.
+Current capabilities:
+- add images;
+- add folders;
+- add recursive folders;
+- add videos;
+- queue aggregation;
+- Sapiens vs ml-sharp geometry choice;
+- optional Depth Pro 2 + model size;
+- Sapiens Matting / Normal controls;
+- optional Sapiens Pointmap auxiliary for ml-sharp;
+- known-height calibration for still images;
+- structural-body / Physics toggles for still images;
+- optional Marigold Depth / Normal / Albedo;
+- DP2 video window/overlap controls;
+- provider-path diagnostics without loading models;
+- provider/task progress events;
+- VRAM events when providers expose them;
+- full-log copy;
+- output-folder opening;
+- cache-based retry;
+- Windows process-tree cancellation.
 
-Recommended frontend: PySide6 packaged as a Windows executable.
+Not implemented in the UI yet:
+- integrated 3D Appearance preview;
+- raw-vs-stabilized video player;
+- per-item Advanced overrides;
+- pause-after-current;
+- unseen appearance completion controls.
 
-## Inputs
+See `WINDOWS_UI_RUN.md` for launch/packaging.
 
-Accepted:
-- image;
-- multiple images;
-- folder;
-- recursive folder;
-- video;
-- extracted frame directory.
+## Architecture
 
-Video is Appearance-only initially.
+The UI remains ML-free.
+
+It:
+- creates a `humanasset.batch.v1` job;
+- launches the console batch engine;
+- parses `SPHYSICS_EVENT=` progress;
+- never imports Torch/CUDA;
+- never loads provider checkpoints.
+
+Providers stay in isolated environments.
 
 ## Main workflow
 
     +----------------------------------------------------------------+
     | Human Asset Baker                                              |
     +----------------------------------------------------------------+
-    | [Add Files] [Add Folder] [Add Video] [Remove] [Clear]          |
+    | Base config JSON                         [Diagnostics]          |
+    | Output root                                                   |
+    |                                                                |
+    | [Add Files] [Add Folder] [Recursive] [Add Video]               |
     |                                                                |
     | Queue                                                          |
-    | Input | Type | Geometry | DP2 | Status | Progress | Output      |
+    | Input | Type | Geometry | DP2 | Physics | Status | % | Output |
     |                                                                |
-    |----------------------------------------------------------------|
-    | Geometry                                                       |
-    | [ Sapiens | ml-sharp ]                                         |
-    | [ ] Depth Pro 2                                                 |
-    | Quality [Fast | Standard | HQ]                                  |
+    | Geometry                  Scale / Structure                    |
+    | [Sapiens | ml-sharp]      [ ] Known height [178.0] cm         |
+    | [ ] Depth Pro 2           [ ] Complete body                   |
+    | DP2 [S|B|L|H+]            [ ] Physics                         |
+    | [x] Matte                                                      |
+    | [x] Segmentation          Render layers                       |
+    | [x] Sapiens Normal        [ ] Marigold Depth                  |
+    | [ ] Auxiliary Pointmap    [ ] Marigold Normal                 |
+    |                           [ ] Marigold Albedo                  |
     |                                                                |
-    | Human Analysis                                                 |
-    | [x] Matte   [x] Segmentation   [x] Normal                       |
-    | Pose: Auto                                                      |
+    | Video: DP2 window [16] overlap [4]                             |
     |                                                                |
-    | Scale                                                          |
-    | [ Auto ]   Known height [       ] cm                            |
-    |                                                                |
-    | Render Data                                                    |
-    | [x] Photo / Unlit                                               |
-    | [ ] Relight / PBR maps                                          |
-    |                                                                |
-    | Full Body                                                      |
-    | [ ] Complete body for Physics                                   |
-    | [ ] Complete unseen appearance                                  |
-    |                                                                |
-    | Physics                                                        |
-    | [ ] Enable Physics                     (still image only)        |
-    |                                                                |
-    | [Advanced...]                                                   |
-    | [Start Queue] [Pause after current] [Cancel] [Retry Failed]     |
-    +----------------------------------------------------------------+
-    | Current provider / item / VRAM / cache / log                   |
+    | [Start Queue] [Cancel] [Retry Failed]                          |
+    | [Copy Full Log] [Open Output]                                  |
     +----------------------------------------------------------------+
 
-## Geometry semantics
+Pose remains `Auto`; it is not a permanent UI checkbox.
 
-Primary choices:
+## Geometry rules
+
+Primary visual geometry:
 - Sapiens Pointmap;
-- ml-sharp.
+- or native ml-sharp GS.
 
-Depth Pro 2 is a checkbox/refiner, not a separate primary geometry choice.
+Depth Pro 2 is optional for both.
 
-The UI must not imply that ml-sharp is converted permanently to mesh. Native GS remains the render representation when selected.
+The UI does not convert ml-sharp permanently to mesh.
 
-## Pose semantics
+Physics + ml-sharp requires either:
+- Depth Pro 2;
+- or auxiliary Sapiens Pointmap.
 
-Pose defaults to `Auto`.
-
-Run Pose only when required by:
-- scale measurement;
-- partial-body interpretation;
-- structural/MHR fitting;
-- Physics.
-
-If already cached for scale, reuse it for Physics.
-
-## Scale UX
-
-Normal:
-
-    Scale: Auto
-
-Optional:
-
-    Known person height: 178.0 cm
-
-If provided, show:
-- target height;
-- measured/fitted height;
-- scale factor;
-- measurement method;
-- confidence.
-
-For partial-body sources, display clearly when MHR-assisted scaling was used.
-
-Physics cannot start until scale is resolved/locked.
-
-## Rendering UX
-
-Default:
-- Photo / Unlit.
-
-Optional:
-- Relight / PBR maps.
-
-The UI should distinguish:
-- source appearance;
-- Albedo;
-- Ngeom;
-- Nsapiens;
-- Nphys;
-- Ndetail.
-
-Precomputing PBR maps is optional.
-
-Switching renderer later in UE does not rerun inference.
-
-## Full-body UX
-
-Two separate controls:
-
-    Complete body for Physics
-    Complete unseen appearance
-
-Do not couple them.
-
-A user can have:
-- partial visible bust;
-- complete inferred MHR skeleton/body;
-- no rendered legs.
+The UI rejects the invalid combination before launch.
 
 ## Batch scheduling
 
-Default: provider-major.
+Heavy work is provider-major where possible:
 
-Example:
+    Sapiens Seg        -> pending compatible items -> unload
+    Sapiens Matte      -> pending compatible items -> unload
+    Sapiens Pointmap   -> pending compatible items -> unload
+    Sapiens Normal     -> pending compatible items -> unload
+    ml-sharp           -> pending compatible items -> unload
+    Depth Pro 2 images -> pending compatible items -> unload
+    Marigold modality  -> aspect-safe groups       -> unload
 
-    Sapiens Seg -> all compatible items -> unload
-    Sapiens Matte -> all compatible items -> unload
-    selected Sapiens Pointmap -> all Sapiens-geometry items -> unload
-    ml-sharp -> all ml-sharp items -> unload
-    Depth Pro 2 -> all enabled items -> unload
-    Sapiens Normal -> all compatible items -> unload
-    optional Marigold maps -> all enabled items -> unload
+For Marigold, mixed aspect ratios are grouped by target resolution so the official folder inference path does not stretch unlike images.
 
-Then perform cache-aware per-item fusion/pack.
+Successful tasks are cached. Retry simply restarts the batch and computes stale/missing work.
 
-## Batch modes
+## Video V1
 
-### Throughput
-Provider-major scheduling.
+Video is Appearance-only.
 
-### Preview-first
-Finish one item end-to-end to inspect quality before continuing.
+Process:
 
-### Resume
-Compute only missing/stale dependencies.
+    source video
+      -> deterministic upright PNG frames
+      -> Depth Pro 2 infer_video() when enabled
+      -> Sapiens provider-major frame analysis
+      -> optional ml-sharp frame analysis (experimental temporally)
+      -> optional Marigold provider-major frame analysis
+      -> per-frame Appearance .sapp
+      -> video_appearance_manifest.json
 
-## Video
+Depth Pro 2 defaults:
+- buffered;
+- window 16;
+- overlap 4;
+- one shared focal estimate for the clip.
 
-Recommended HQ video:
+No application-level crop is performed.
 
-    Depth Pro 2 video
-    + Sapiens Matte
-    + Sapiens Segmentation
-    + Sapiens Normal
-    + optional Sapiens Pointmap
+Known-height calibration is intentionally not forwarded to video V1. It would be incorrect to solve `178 cm` independently on every frame. A future clip-level scale solver will handle that once for the sequence.
 
-ml-sharp video remains experimental until temporal GS consistency exists.
+Physics is always disabled for video V1.
 
-Video UI:
-- Physics disabled;
-- scale locked at clip level;
-- raw/stabilized preview;
-- temporal confidence/flicker diagnostics;
-- frame navigation.
+ml-sharp video remains experimental because independent per-frame GS predictions are not a persistent 4D representation.
 
-## Preview
+## Diagnostics
 
-Appearance preview should expose:
-- native visual result;
-- source RGB/native GS appearance;
-- optional canonical observed surface;
-- matte;
-- segmentation;
-- Pointmap/depth where available;
-- Ngeom;
-- Nsapiens;
-- Nphys;
-- Ndetail;
-- Albedo when generated;
-- confidence;
-- observed/inferred state;
-- scale status.
+Diagnostics checks:
+- provider Python executables;
+- repositories/cwd;
+- Sapiens configs/checkpoints;
+- ml-sharp checkpoint;
+- SAM 3D Body checkpoint/MHR model;
+- MHR assets.
 
-If structural body exists:
-- MHR overlay;
-- skeleton;
-- observed-to-MHR correspondence;
-- inferred/out-of-frame body mask.
+It deliberately does not:
+- import Torch;
+- initialize CUDA;
+- load a model.
 
-## Dependency-aware rebuild examples
-
-Change alpha threshold:
-    -> surface fusion
-    -> Appearance metadata/package
-
-Enable Albedo:
-    -> Albedo provider
-    -> Appearance render-layer manifest
-
-Change render mode in UE:
-    -> no bake
-
-Change known height:
-    -> scale
-    -> scaled visual/structural transforms
-    -> Physics becomes stale
-
-Change MHR fit:
-    -> correspondence
-    -> Physics becomes stale
-
-Change Ndetail only:
-    -> render layer
-    -> Physics remains valid
-
-## Logs and diagnostics
-
-Required:
-- current provider/model;
-- item/frame;
-- phase;
-- progress;
-- GPU free/total VRAM;
-- elapsed time;
-- cache hits;
-- copy full log;
-- open output folder;
-- retry failed task only;
-- provider path/checkpoint diagnostics.
+Opening the UI therefore consumes no model VRAM.
 
 ## Packaging
 
-Conceptual:
+The Windows distribution contains two lightweight applications:
 
-    HumanAssetBaker/
-      HumanAssetBaker.exe
-      config/
-      baker/
-      providers/
-        sapiens2.env
-        depthpro2.env
-        ml-sharp.env
-        marigold.env
-        sam3d_body.env
-        mhr.env
+    dist/
+      HumanAssetBaker/
+        HumanAssetBaker.exe
+        ...
+      HumanAssetBatch/
+        HumanAssetBatch.exe
+        ...
 
-Provider environments remain isolated.
+The GUI is windowed.
+
+The batch engine is a console executable launched by the GUI so stdout progress/log events remain pipeable.
+
+All ML provider environments/checkpoints stay external.
