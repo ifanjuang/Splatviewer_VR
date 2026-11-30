@@ -232,6 +232,66 @@ jobs:
           assert "sapiens.albedo" in sapiens_albedo_names
           assert "marigold.albedo" not in sapiens_albedo_names
 
+          # Roughness Auto uses the semantic fallback until a verified
+          # Genesis 9 transfer provider is configured.
+          base_tasks = Baker(appearance_job, dry_run=True).build_tasks()
+          base_by_name = {task.name: task for task in base_tasks}
+          assert "genesis9.roughness" not in base_by_name
+          assert (
+              base_by_name["appearance.pack"].signature["roughness_provider"]
+              == "semantic"
+          )
+
+          raw_no_roughness = json.loads(json.dumps(raw))
+          raw_no_roughness["appearance"]["roughness"]["provider"] = "none"
+          no_roughness_tasks = Baker(
+              Job(path=root / "job-no-roughness.json", raw=raw_no_roughness),
+              dry_run=True,
+          ).build_tasks()
+          no_roughness_by_name = {task.name: task for task in no_roughness_tasks}
+          assert "genesis9.roughness" not in no_roughness_by_name
+          assert (
+              no_roughness_by_name["appearance.pack"].signature["roughness_provider"]
+              == "none"
+          )
+
+          raw_genesis_missing = json.loads(json.dumps(raw))
+          raw_genesis_missing["appearance"]["roughness"]["provider"] = "genesis9"
+          try:
+              Baker(
+                  Job(path=root / "job-genesis-missing.json", raw=raw_genesis_missing),
+                  dry_run=True,
+              ).build_tasks()
+          except ValueError as exc:
+              assert "Genesis 9" in str(exc)
+          else:
+              raise AssertionError(
+                  "Forced Genesis 9 Roughness must fail without a verified provider"
+              )
+
+          raw_genesis = json.loads(json.dumps(raw))
+          raw_genesis["appearance"]["roughness"]["provider"] = "auto"
+          raw_genesis["appearance"]["roughness"]["genesis9"] = {
+              "enabled": True,
+              "command": [
+                  sys.executable,
+                  "-c",
+                  "print('placeholder verified Genesis9 transfer')",
+              ],
+              "outputs": ["roughness.npy", "roughness_meta.json"],
+              "version": "verified-test-provider",
+          }
+          genesis_tasks = Baker(
+              Job(path=root / "job-genesis.json", raw=raw_genesis),
+              dry_run=True,
+          ).build_tasks()
+          genesis_by_name = {task.name: task for task in genesis_tasks}
+          assert "genesis9.roughness" in genesis_by_name
+          assert (
+              genesis_by_name["appearance.pack"].signature["roughness_provider"]
+              == "genesis9"
+          )
+
           raw_sap_dp2 = json.loads(json.dumps(raw))
           raw_sap_dp2["depth_pro2"]["enabled"] = True
           raw_sap_dp2["depth_pro2"]["runtime"]["python"] = sys.executable
@@ -373,6 +433,7 @@ jobs:
           priors = np.load(out / "render_priors.npz")
           sss = priors["sss_mask"].astype(np.float32)
           spec = priors["specular_ue"].astype(np.float32)
+          rough = priors["roughness_semantic"].astype(np.float32)
 
           assert abs(float(sss[0, 0]) - 1.0) < 1e-3
           assert abs(float(sss[0, 1])) < 1e-3
@@ -381,6 +442,10 @@ jobs:
           assert abs(float(spec[0, 1]) - 0.50) < 2e-3
           assert abs(float(spec[0, 2])) < 1e-3
           assert 0.35 < float(spec[1, 1]) < 0.50
+          assert abs(float(rough[0, 0]) - 0.55) < 2e-3
+          assert abs(float(rough[0, 1]) - 0.68) < 2e-3
+          assert abs(float(rough[0, 2]) - 1.00) < 2e-3
+          assert 0.55 < float(rough[1, 1]) < 0.68
 
           meta = json.loads(
               (out / "render_priors_meta.json").read_text(encoding="utf-8")
@@ -388,7 +453,11 @@ jobs:
           assert meta["physics_usage"] == "none"
           assert meta["layers"]["sss_mask"]["unlit_usage"] == "ignored"
           assert meta["layers"]["specular_ue"]["skin_value"] == 0.35
-          print("SSS/Specular render-prior smoke test passed")
+          assert (
+              meta["layers"]["roughness_semantic"]["preferred_replacement"]
+              .startswith("Genesis 9")
+          )
+          print("SSS/Specular/Roughness render-prior smoke test passed")
           PY
 
       - name: Smoke-test user-height Scale Lock
@@ -542,6 +611,25 @@ jobs:
               encoding="utf-8",
           )
 
+          roughness = root / "roughness.npy"
+          np.save(
+              roughness,
+              np.array(
+                  [[0.35, 0.45], [0.55, 0.65]],
+                  dtype=np.float32,
+              ),
+          )
+          roughness_meta = root / "roughness_meta.json"
+          roughness_meta.write_text(
+              json.dumps({
+                  "schema": "humanasset.genesis9_roughness_transfer.v1",
+                  "source": "Genesis 9 canonical material",
+                  "transfer": "Genesis9 -> MHR -> source UV",
+                  "range": [0.0, 1.0],
+              }),
+              encoding="utf-8",
+          )
+
           appearance_out = root / "appearance"
           appearance_worker = Path(
               "tools/sapiens_physics_baker/sphysics/workers/appearance_pack.py"
@@ -558,6 +646,9 @@ jobs:
               "--albedo-provider", "marigold",
               "--marigold-albedo", str(albedo),
               "--marigold-albedo-meta", str(albedo_meta),
+              "--roughness-provider", "genesis9",
+              "--genesis9-roughness", str(roughness),
+              "--genesis9-roughness-meta", str(roughness_meta),
               "--output-dir", str(appearance_out),
           ])
 
@@ -586,6 +677,9 @@ jobs:
           }
           assert "render.albedo" in appearance_chunk_names
           assert "marigold.albedo" not in appearance_chunk_names
+          assert appearance_manifest["roughness"]["provider"] == "genesis9_transferred"
+          assert appearance_manifest["roughness"]["chunk"] == "render.roughness"
+          assert "render.roughness" in appearance_chunk_names
 
           vertex_chunk = next(
               chunk for chunk in appearance_manifest["chunks"]
