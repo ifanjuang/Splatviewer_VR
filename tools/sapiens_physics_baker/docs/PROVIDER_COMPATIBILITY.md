@@ -210,7 +210,8 @@ Upstream:
 - facebookresearch/MHR
 
 Environment:
-- Python >= 3.12;
+- current package metadata (`pyproject.toml`) requires Python >= 3.12;
+- the upstream README still says Python >= 3.11, but that is stale relative to the installable package metadata;
 - current recommended pure-PyTorch API is `from mhr import MHR`;
 - PyMomentum is optional for the main converted-asset path;
 - if using PyMomentum via pip, current MHR requires pymomentum-core >= 0.1.115.
