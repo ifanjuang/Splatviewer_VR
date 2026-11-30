@@ -168,6 +168,8 @@ class HumanAssetBakerWindow(QMainWindow):
         self.settings = QSettings("IFJArchitecture", "HumanAssetBaker")
         self.sources: list[SourceRow] = []
         self.item_to_row: dict[str, int] = {}
+        self.row_item_total: dict[int, int] = {}
+        self.row_item_complete: dict[int, int] = {}
         self.process: QProcess | None = None
         self.pipe_buffer = ""
         self.full_log = ""
@@ -635,14 +637,37 @@ class HumanAssetBakerWindow(QMainWindow):
             return
 
         self.item_to_row.clear()
+        self.row_item_total.clear()
+        self.row_item_complete.clear()
+
         source_path_to_row = {
             str(source.path.resolve()).lower(): row
             for row, source in enumerate(self.sources)
+            if source.source_kind != "folder"
         }
+        folder_rows = [
+            (row, source.path.resolve())
+            for row, source in enumerate(self.sources)
+            if source.source_kind == "folder"
+        ]
+
         for item in batch_job.items:
-            row = source_path_to_row.get(str(item.input_path.resolve()).lower())
+            resolved = item.input_path.resolve()
+            row = source_path_to_row.get(str(resolved).lower())
+
+            if row is None:
+                for folder_row, folder_path in folder_rows:
+                    try:
+                        resolved.relative_to(folder_path)
+                        row = folder_row
+                        break
+                    except ValueError:
+                        continue
+
             if row is not None:
                 self.item_to_row[item.item_id] = row
+                self.row_item_total[row] = self.row_item_total.get(row, 0) + 1
+                self.row_item_complete.setdefault(row, 0)
 
         self.pipe_buffer = ""
         self.full_log = ""
@@ -732,6 +757,27 @@ class HumanAssetBakerWindow(QMainWindow):
                 self._set_row(row, status="Processing", progress=float(progress))
         elif name == "batch_item_failed":
             self._set_row(row, status="Failed")
+        elif name == "batch_item_result":
+            if row is not None:
+                self.row_item_complete[row] = self.row_item_complete.get(row, 0) + 1
+                total = max(1, self.row_item_total.get(row, 1))
+                done = min(total, self.row_item_complete[row])
+                self._set_row(
+                    row,
+                    status="Complete" if done >= total else f"Complete {done}/{total}",
+                    progress=float(done) / float(total),
+                    output=str(event.get("output_dir") or ""),
+                )
+
+                completed_rows = sum(
+                    1
+                    for r, count in self.row_item_complete.items()
+                    if count >= max(1, self.row_item_total.get(r, 1))
+                )
+                if self.sources:
+                    self.overall_progress.setValue(
+                        round(100.0 * completed_rows / len(self.sources))
+                    )
         elif name == "task_plan":
             self.current_label.setText(str(event.get("task") or ""))
         elif name == "phase":
