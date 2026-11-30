@@ -123,7 +123,10 @@
       "sapiens_pointmap",
       "sam3d_body_mhr",
       "sapiens_pose_prior"
-    ]
+    ],
+    "enabled": true,
+    "force_pose": false,
+    "use_pose_for_height": true
   },
   "geometry": {
     "engine": "sapiens",
@@ -148,5 +151,9 @@
       "python": "Q:/AI/envs/ml-sharp/python.exe",
       "cwd": "Q:/AI/ml-sharp"
     }
+  },
+  "structural_body": {
+    "enabled": false,
+    "complete_for_physics": true
   }
 }

@@ -40,6 +40,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--native-geometry")
     p.add_argument("--native-geometry-meta")
     p.add_argument("--observed-geometry-meta")
+    p.add_argument("--scale-lock")
     p.add_argument("--source-image", required=True)
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--output-dir", required=True)
@@ -113,6 +114,19 @@ def main() -> int:
     args = parse_args()
     import numpy as np
 
+    scale_meta = load_json(args.scale_lock) or {
+        "schema": "humanasset.scale_lock.v1",
+        "locked": True,
+        "status": "implicit_identity",
+        "global_scale_factor": 1.0,
+        "meters_per_input_unit": 1.0,
+        "confidence": 0.0,
+        "scale_hash": None,
+    }
+    scale_factor = float(scale_meta.get("global_scale_factor", 1.0))
+    if not (scale_factor > 0.0):
+        raise ValueError(f"Invalid global scale factor: {scale_factor}")
+
     arrays: list[tuple[str, Any]] = []
     surface_meta: dict[str, Any] | None = None
     if args.surface:
@@ -122,7 +136,10 @@ def main() -> int:
         surface = np.load(surface_path)
         for name in SURFACE_ARRAYS:
             if name in surface:
-                arrays.append((f"surface.{name}", normalized_array(surface[name], np)))
+                value = surface[name]
+                if name == "vertices":
+                    value = np.asarray(value, dtype=np.float32) * scale_factor
+                arrays.append((f"surface.{name}", normalized_array(value, np)))
         if args.surface_meta:
             surface_meta = json.loads(Path(args.surface_meta).read_text(encoding="utf-8"))
 
@@ -134,6 +151,10 @@ def main() -> int:
         native_geometry = {
             "path": str(native_path),
             "sha256": file_sha256(native_path),
+            "global_scale_factor": scale_factor,
+            "scale_application": (
+                "Apply as a uniform transform to Gaussian positions and Gaussian spatial scales."
+            ),
         }
         if args.native_geometry_meta:
             native_geometry["metadata"] = load_json(args.native_geometry_meta)
@@ -206,6 +227,7 @@ def main() -> int:
                 "sha256": args.source_sha256,
             },
             "geometry_engine": args.geometry_engine,
+            "scale": scale_meta,
             "chunks": chunks,
             "surface_metadata": surface_meta,
             "observed_geometry_metadata": observed_geometry_meta,

@@ -54,6 +54,7 @@ class Baker:
         self.depth_pro2_worker_script = workers / "depth_pro2.py"
         self.ml_sharp_worker_script = workers / "ml_sharp.py"
         self.observed_geometry_worker_script = workers / "observed_geometry.py"
+        self.scale_lock_worker_script = workers / "scale_lock.py"
         self.appearance_pack_worker_script = workers / "appearance_pack.py"
         self.runtime_pack_worker_script = workers / "runtime_pack.py"
 
@@ -94,6 +95,41 @@ class Baker:
         fusion_tasks = self._build_surface_fusion_task(seg, matting, observed, normal)
         fusion = fusion_tasks[0] if fusion_tasks else None
 
+        if self.job.physics_enabled and fusion is None:
+            raise ValueError(
+                "Physics requires an observed XYZ surface. With ml-sharp, enable Depth Pro 2 "
+                "or geometry.sapiens_pointmap_auxiliary."
+            )
+
+        pose_tasks = self._build_sapiens_pose_task(seg) if self.job.pose_needed else []
+        pose = pose_tasks[0] if pose_tasks else None
+
+        structural_tasks: list[Task] = []
+        sam = None
+        refine = None
+        alignment = None
+        if self.job.structural_enabled:
+            sam_tasks = self._build_sam3d_task(seg)
+            sam = sam_tasks[0] if sam_tasks else None
+            refine_tasks = self._build_mhr_refine_task(pose, sam)
+            refine = refine_tasks[0] if refine_tasks else None
+            alignment_tasks = self._build_geometry_alignment_task(pose, fusion, refine)
+            alignment = alignment_tasks[0] if alignment_tasks else None
+            structural_tasks.extend(sam_tasks)
+            structural_tasks.extend(refine_tasks)
+            structural_tasks.extend(alignment_tasks)
+
+        scale_tasks = self._build_scale_lock_task(
+            fusion=fusion,
+            pose=pose,
+            refine=refine,
+            alignment=alignment,
+            sharp=sharp,
+            depth_pro2=depth_pro2,
+            observed=observed,
+        )
+        scale_lock = scale_tasks[0] if scale_tasks else None
+
         marigold_tasks: list[Task] = []
         marigold_by_name: dict[str, Task] = {}
         for modality in ("depth", "normal", "albedo"):
@@ -107,6 +143,7 @@ class Baker:
             sharp,
             observed,
             depth_pro2,
+            scale_lock,
             marigold_by_name.get("marigold.depth"),
             marigold_by_name.get("marigold.normal"),
             marigold_by_name.get("marigold.albedo"),
@@ -119,25 +156,21 @@ class Baker:
         tasks.extend(depth_pro2_tasks)
         tasks.extend(observed_tasks)
         tasks.extend(fusion_tasks)
+        tasks.extend(pose_tasks)
+        tasks.extend(structural_tasks)
+        tasks.extend(scale_tasks)
         tasks.extend(marigold_tasks)
         tasks.extend(appearance_tasks)
 
         if not self.job.physics_enabled:
             return tasks
 
-        pose_tasks = self._build_sapiens_pose_task(seg)
-        pose = pose_tasks[0] if pose_tasks else None
-
-        sam_tasks = self._build_sam3d_task(seg)
-        sam = sam_tasks[0] if sam_tasks else None
-
-        refine_tasks = self._build_mhr_refine_task(pose, sam)
-        refine = refine_tasks[0] if refine_tasks else None
-
-        alignment_tasks = self._build_geometry_alignment_task(pose, fusion, refine)
-        alignment = alignment_tasks[0] if alignment_tasks else None
-
-        physics_tasks = self._build_physics_proxy_task(fusion, refine, alignment)
+        physics_tasks = self._build_physics_proxy_task(
+            fusion,
+            refine,
+            alignment,
+            scale_lock,
+        )
         physics = physics_tasks[0] if physics_tasks else None
 
         runtime_tasks = self._build_runtime_pack_task(
@@ -145,12 +178,9 @@ class Baker:
             alignment,
             physics,
             appearance,
+            scale_lock,
         )
 
-        tasks.extend(pose_tasks)
-        tasks.extend(sam_tasks)
-        tasks.extend(refine_tasks)
-        tasks.extend(alignment_tasks)
         tasks.extend(physics_tasks)
         tasks.extend(runtime_tasks)
         return tasks
@@ -652,15 +682,16 @@ class Baker:
         fusion: Task | None,
         refine: Task | None,
         alignment: Task | None,
+        scale_lock: Task | None,
     ) -> list[Task]:
         spec = self.job.raw.get("physics_proxy") or {}
         if spec.get("enabled", True) is False:
             return []
-        if fusion is None or refine is None or alignment is None:
+        if fusion is None or refine is None or alignment is None or scale_lock is None:
             emit(
                 "task_unavailable",
                 task="physics.proxy",
-                reason="requires fusion.surface, mhr.refine and fusion.geometry_alignment",
+                reason="requires fusion.surface, mhr.refine, fusion.geometry_alignment and scale.lock",
             )
             return []
 
@@ -685,6 +716,7 @@ class Baker:
             "--alignment", str(self._task_dir(alignment) / "geometry_alignment.npz"),
             "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
             "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
+            "--scale-lock", str(self._task_dir(scale_lock) / "scale_lock.json"),
             "--output-dir", "__TASK_OUTPUT__",
             "--lod", str(lod),
             "--device", str(spec.get("device", "cpu")),
@@ -706,12 +738,111 @@ class Baker:
                 "mhr_refine_cache_key": self._task_key(refine),
                 "alignment_cache_key": self._task_key(alignment),
                 "surface_cache_key": self._task_key(fusion),
+                "scale_cache_key": self._task_key(scale_lock),
                 "settings": {
                     "lod": lod,
                     "device": str(spec.get("device", "cpu")),
                     "controller_cell_px": int(spec.get("controller_cell_px", 12)),
                     "max_observed_controllers": int(spec.get("max_observed_controllers", 8000)),
                     "uv_cost_weight": float(spec.get("uv_cost_weight", 0.25)),
+                },
+            },
+        )]
+
+    def _build_scale_lock_task(
+        self,
+        *,
+        fusion: Task | None,
+        pose: Task | None,
+        refine: Task | None,
+        alignment: Task | None,
+        sharp: Task | None,
+        depth_pro2: Task | None,
+        observed: Task | None,
+    ) -> list[Task]:
+        spec = self.job.scale
+        if spec.get("enabled", True) is False:
+            return []
+
+        runtime = spec.get("runtime") or self.job.sapiens.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        argv = [
+            python,
+            str(self.scale_lock_worker_script),
+            "--geometry-engine", self.job.geometry_engine,
+            "--output-dir", "__TASK_OUTPUT__",
+            "--warn-relative-disagreement",
+            str(float(spec.get("warn_relative_disagreement", 0.05))),
+        ]
+        dependencies: dict[str, str] = {}
+
+        if bool(spec.get("allow_anthropometric_fallback", True)):
+            argv.append("--allow-anthropometric-fallback")
+        if self.job.physics_enabled:
+            argv.append("--require-resolved")
+        if self.job.user_height_m is not None:
+            argv += ["--user-height-m", str(self.job.user_height_m)]
+
+        if fusion is not None:
+            argv += [
+                "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
+                "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
+            ]
+            dependencies["surface"] = self._task_key(fusion)
+        if pose is not None:
+            argv += [
+                "--pose-mhr70", str(self._task_dir(pose) / "pose_mhr70.json"),
+            ]
+            dependencies["pose"] = self._task_key(pose)
+        if refine is not None:
+            argv += [
+                "--mhr-final", str(self._task_dir(refine) / "mhr_final.npz"),
+                "--mhr-final-meta", str(self._task_dir(refine) / "mhr_final.json"),
+            ]
+            dependencies["mhr_refine"] = self._task_key(refine)
+        if alignment is not None:
+            argv += [
+                "--alignment", str(self._task_dir(alignment) / "geometry_alignment.npz"),
+                "--alignment-meta", str(self._task_dir(alignment) / "geometry_alignment.json"),
+            ]
+            dependencies["alignment"] = self._task_key(alignment)
+        if sharp is not None:
+            argv += [
+                "--ml-sharp-meta", str(self._task_dir(sharp) / "geometry_meta.json"),
+            ]
+            dependencies["ml_sharp"] = self._task_key(sharp)
+        if depth_pro2 is not None:
+            argv += [
+                "--depth-pro2-meta", str(self._task_dir(depth_pro2) / "depth_pro2_meta.json"),
+            ]
+            dependencies["depth_pro2"] = self._task_key(depth_pro2)
+        if observed is not None:
+            argv += [
+                "--observed-geometry-meta",
+                str(self._task_dir(observed) / "observed_geometry_meta.json"),
+            ]
+            dependencies["observed_geometry"] = self._task_key(observed)
+
+        return [Task(
+            name="scale.lock",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["scale_lock.json"],
+            signature={
+                "provider": "human_asset_baker",
+                "worker": "scale_lock.v1",
+                "geometry_engine": self.job.geometry_engine,
+                "dependencies": dependencies,
+                "settings": {
+                    "user_height_m": self.job.user_height_m,
+                    "warn_relative_disagreement": float(
+                        spec.get("warn_relative_disagreement", 0.05)
+                    ),
+                    "allow_anthropometric_fallback": bool(
+                        spec.get("allow_anthropometric_fallback", True)
+                    ),
+                    "require_resolved": self.job.physics_enabled,
                 },
             },
         )]
@@ -791,6 +922,7 @@ class Baker:
         sharp: Task | None,
         observed: Task | None,
         depth_pro2: Task | None,
+        scale_lock: Task | None,
         marigold_depth: Task | None,
         marigold_normal: Task | None,
         marigold_albedo: Task | None,
@@ -818,6 +950,12 @@ class Baker:
             "--output-dir", "__TASK_OUTPUT__",
         ]
         dependencies: dict[str, str] = {}
+
+        if scale_lock is not None:
+            argv += [
+                "--scale-lock", str(self._task_dir(scale_lock) / "scale_lock.json"),
+            ]
+            dependencies["scale"] = self._task_key(scale_lock)
 
         if fusion is not None:
             argv += [
@@ -876,15 +1014,22 @@ class Baker:
         alignment: Task | None,
         physics: Task | None,
         appearance: Task | None,
+        scale_lock: Task | None,
     ) -> list[Task]:
         spec = self.job.raw.get("runtime_pack") or {}
         if spec.get("enabled", True) is False:
             return []
-        if fusion is None or alignment is None or physics is None or appearance is None:
+        if (
+            fusion is None
+            or alignment is None
+            or physics is None
+            or appearance is None
+            or scale_lock is None
+        ):
             emit(
                 "task_unavailable",
                 task="runtime.pack",
-                reason="requires appearance.pack, fusion.surface, fusion.geometry_alignment and physics.proxy",
+                reason="requires appearance.pack, scale.lock, fusion.surface, fusion.geometry_alignment and physics.proxy",
             )
             return []
 
@@ -903,6 +1048,7 @@ class Baker:
             "--source-image", str(self.job.image.resolve()),
             "--source-sha256", self.source_sha,
             "--appearance-asset", str(self._task_dir(appearance) / "asset.sapp"),
+            "--scale-lock", str(self._task_dir(scale_lock) / "scale_lock.json"),
             "--output-dir", "__TASK_OUTPUT__",
         ]
         if spec.get("include_surface_semantics", True) is False:
@@ -921,6 +1067,7 @@ class Baker:
                 "alignment_cache_key": self._task_key(alignment),
                 "physics_cache_key": self._task_key(physics),
                 "appearance_cache_key": self._task_key(appearance),
+                "scale_cache_key": self._task_key(scale_lock),
                 "include_surface_semantics": bool(spec.get("include_surface_semantics", True)),
             },
         )]

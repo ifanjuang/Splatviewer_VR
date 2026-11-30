@@ -53,6 +53,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--source-image", required=True)
     p.add_argument("--source-sha256", required=True)
     p.add_argument("--appearance-asset", required=True)
+    p.add_argument("--scale-lock", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--no-surface-semantics", action="store_true")
     return p.parse_args()
@@ -136,13 +137,31 @@ def main() -> int:
     physics = np.load(args.physics)
     surface = np.load(args.surface)
     alignment = np.load(args.alignment)
+    scale_meta = load_json(args.scale_lock)
+    if not bool(scale_meta.get("locked", False)):
+        raise RuntimeError("Runtime Physics package requires a locked scale")
+    global_scale = float(scale_meta.get("global_scale_factor", 1.0))
 
     arrays = []
     arrays.extend(collect("physics", physics, PHYSICS_ARRAYS, np))
-    arrays.extend(collect("surface", surface, SURFACE_ARRAYS, np))
+
+    for name in SURFACE_ARRAYS:
+        if name not in surface:
+            continue
+        value = surface[name]
+        if name == "vertices":
+            value = np.asarray(value, dtype=np.float32) * global_scale
+        arrays.append((f"surface.{name}", normalized_array(value, np)))
     if not args.no_surface_semantics:
         arrays.extend(collect("surface", surface, SURFACE_SEMANTIC_ARRAYS, np))
-    arrays.extend(collect("alignment", alignment, ALIGNMENT_ARRAYS, np))
+
+    for name in ALIGNMENT_ARRAYS:
+        if name not in alignment:
+            continue
+        value = alignment[name]
+        if name in {"scale", "translation"}:
+            value = np.asarray(value, dtype=np.float32) * global_scale
+        arrays.append((f"alignment.{name}", normalized_array(value, np)))
 
     if not arrays:
         raise RuntimeError("No arrays selected for runtime package")
@@ -204,6 +223,7 @@ def main() -> int:
                 "sha256": appearance_sha256,
                 "schema": "humanasset.appearance.v1",
             },
+            "scale": scale_meta,
             "chunks": chunks,
             "metadata": {
                 "physics": physics_meta,

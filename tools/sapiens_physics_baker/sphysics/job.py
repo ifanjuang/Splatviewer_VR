@@ -74,6 +74,30 @@ class Job:
         return dict(self.raw.get("scale") or {})
 
     @property
+    def structural_body(self) -> dict[str, Any]:
+        return dict(self.raw.get("structural_body") or {})
+
+    @property
+    def structural_enabled(self) -> bool:
+        return self.physics_enabled or bool(self.structural_body.get("enabled", False))
+
+    @property
+    def user_height_m(self) -> float | None:
+        value = self.scale.get("user_height_m")
+        if value is None:
+            return None
+        return float(value)
+
+    @property
+    def pose_needed(self) -> bool:
+        return (
+            self.physics_enabled
+            or self.structural_enabled
+            or self.user_height_m is not None
+            or bool(self.scale.get("force_pose", False))
+        )
+
+    @property
     def sapiens(self) -> dict[str, Any]:
         return dict(self.raw.get("sapiens") or {})
 

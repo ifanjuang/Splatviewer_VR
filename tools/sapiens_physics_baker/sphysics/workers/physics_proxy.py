@@ -68,6 +68,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--alignment", required=True)
     p.add_argument("--surface", required=True)
     p.add_argument("--surface-meta", required=True)
+    p.add_argument("--scale-lock", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--lod", type=int, default=4, choices=list(range(7)))
     p.add_argument("--device", default="cpu")
@@ -303,6 +304,12 @@ def main() -> int:
 
     final=np.load(args.mhr_final); alignment=np.load(args.alignment); surface=np.load(args.surface)
     meta=json.loads(Path(args.surface_meta).read_text(encoding="utf-8"))
+    scale_meta=json.loads(Path(args.scale_lock).read_text(encoding="utf-8"))
+    if not bool(scale_meta.get("locked", False)):
+        raise RuntimeError("Physics requires a locked scale")
+    global_scale=float(scale_meta.get("global_scale_factor", 1.0))
+    if not math.isfinite(global_scale) or global_scale <= 0.0:
+        raise RuntimeError(f"Invalid locked scale factor: {global_scale}")
 
     device=torch.device(args.device)
     emit("phase",phase="load_mhr_lod",progress=0.0,lod=args.lod,device=str(device))
@@ -377,6 +384,13 @@ def main() -> int:
     okind=np.asarray([0 if int(x) in BODY_LABELS else 1 if int(x) in SHELL_LABELS else 2 for x in olab],dtype=np.uint8)
     emit("phase",phase="bind_observed_surface",progress=1.0)
 
+    # Scale is applied only after correspondence/binding so the UV/camera-space
+    # association remains unchanged. Uniform scaling about the camera origin
+    # preserves projection while locking all physical lengths to meters.
+    body*=global_scale; soft*=global_scale; core*=global_scale; anchor*=global_scale
+    radius*=global_scale; joints*=global_scale; local_offset*=global_scale; bone_length*=global_scale
+    opos*=global_scale; offset*=global_scale
+
     out=Path(args.output_dir); out.mkdir(parents=True,exist_ok=True)
     np.savez_compressed(out/"physics_proxy.npz",
         body_surface=body.astype(np.float32),body_soft=soft.astype(np.float32),body_core=core.astype(np.float32),
@@ -393,7 +407,8 @@ def main() -> int:
 
     unknown=int(np.sum(body_regions==REGION_UNKNOWN)); structural_count=int(np.sum(structural))
     metadata={
-        "schema":"sphysics.physics_proxy.v1","mhr_lod":args.lod,"body_vertex_count":len(body),"body_face_count":len(faces),
+        "schema":"sphysics.physics_proxy.v1","mhr_lod":args.lod,
+        "scale":scale_meta,"body_vertex_count":len(body),"body_face_count":len(faces),
         "body_edge_count":len(edges),"joint_count":len(names),"structural_joint_count":structural_count,
         "observed_controller_count":len(selected),"observed_controller_cell_px":effective,
         "observed_kind_counts":{"body":int(np.sum(okind==0)),"shell":int(np.sum(okind==1)),"other":int(np.sum(okind==2))},
