@@ -1,0 +1,71 @@
+{
+  "schema": "humanasset.batch.v1",
+  "output_root": "Q:/HumanAssets/Output",
+  "job_template": {
+    "schema": "sphysics.job.v1",
+    "device": "cuda:0",
+    "physics": {
+      "enabled": false
+    },
+    "sapiens": {
+      "enabled": true,
+      "repo": "Q:/AI/sapiens2",
+      "runtime": {
+        "python": "Q:/AI/envs/sapiens2/python.exe",
+        "cwd": "Q:/AI/sapiens2"
+      },
+      "tasks": {
+        "segmentation": {
+          "enabled": true,
+          "config": "Q:/AI/sapiens2/sapiens/dense/configs/seg/shutterstock_goliath/sapiens2_1b_seg_shutterstock_goliath-1024x768.py",
+          "checkpoint": "Q:/AI/models/sapiens2/seg_1b.pth"
+        },
+        "matting": {
+          "enabled": true,
+          "config": "Q:/AI/sapiens2/sapiens/dense/configs/matting/gss_p3m_metasim/sapiens2_1b_matting_gss_p3m_metasim-1024x768.py",
+          "checkpoint": "Q:/AI/models/sapiens2/matting_1b.pth"
+        },
+        "pointmap": {
+          "enabled": true,
+          "config": "Q:/AI/sapiens2/sapiens/dense/configs/pointmap/render_people/sapiens2_1b_pointmap_render_people-1024x768.py",
+          "checkpoint": "Q:/AI/models/sapiens2/pointmap_1b.pth"
+        },
+        "normal": {
+          "enabled": true,
+          "config": "Q:/AI/sapiens2/sapiens/dense/configs/normal/metasim_render_people/sapiens2_1b_normal_metasim_render_people-1024x768.py",
+          "checkpoint": "Q:/AI/models/sapiens2/normal_1b.pth"
+        }
+      },
+      "pose": {
+        "enabled": true,
+        "config": "Q:/AI/sapiens2/sapiens/pose/configs/keypoints308/shutterstock_goliath_3po/sapiens2_1b_keypoints308_shutterstock_goliath_3po-1024x768.py",
+        "checkpoint": "Q:/AI/models/sapiens2/pose_1b.pth"
+      }
+    },
+    "surface_fusion": {
+      "enabled": true
+    },
+    "appearance_pack": {
+      "enabled": true
+    },
+    "marigold": {
+      "repo": "Q:/AI/marigold-v2",
+      "runtime": {
+        "python": "Q:/AI/envs/marigold-v2/python.exe",
+        "cwd": "Q:/AI/marigold-v2"
+      },
+      "depth": {"enabled": false},
+      "normal": {"enabled": false},
+      "albedo": {"enabled": false}
+    }
+  },
+  "sources": [
+    {
+      "path": "Q:/Inputs/People",
+      "recursive": true
+    },
+    {
+      "path": "Q:/Inputs/single_person.png"
+    }
+  ]
+}

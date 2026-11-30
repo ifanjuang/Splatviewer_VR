@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 sphysics-bake = "sphysics.cli:main"
+humanasset-batch = "sphysics.batch_cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
