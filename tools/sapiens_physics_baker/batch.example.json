@@ -18,28 +18,28 @@
         "segmentation": {
           "enabled": true,
           "config": "Q:/AI/sapiens2/sapiens/dense/configs/seg/shutterstock_goliath/sapiens2_1b_seg_shutterstock_goliath-1024x768.py",
-          "checkpoint": "Q:/AI/models/sapiens2/seg_1b.pth"
+          "checkpoint": "Q:/AI/models/sapiens2/seg/sapiens2_1b_seg.safetensors"
         },
         "matting": {
           "enabled": true,
           "config": "Q:/AI/sapiens2/sapiens/dense/configs/matting/gss_p3m_metasim/sapiens2_1b_matting_gss_p3m_metasim-1024x768.py",
-          "checkpoint": "Q:/AI/models/sapiens2/matting_1b.pth"
+          "checkpoint": "Q:/AI/models/sapiens2/matting/sapiens2_1b_matting.safetensors"
         },
         "pointmap": {
           "enabled": true,
           "config": "Q:/AI/sapiens2/sapiens/dense/configs/pointmap/render_people/sapiens2_1b_pointmap_render_people-1024x768.py",
-          "checkpoint": "Q:/AI/models/sapiens2/pointmap_1b.pth"
+          "checkpoint": "Q:/AI/models/sapiens2/pointmap/sapiens2_1b_pointmap.safetensors"
         },
         "normal": {
           "enabled": true,
           "config": "Q:/AI/sapiens2/sapiens/dense/configs/normal/metasim_render_people/sapiens2_1b_normal_metasim_render_people-1024x768.py",
-          "checkpoint": "Q:/AI/models/sapiens2/normal_1b.pth"
+          "checkpoint": "Q:/AI/models/sapiens2/normal/sapiens2_1b_normal.safetensors"
         }
       },
       "pose": {
         "enabled": true,
         "config": "Q:/AI/sapiens2/sapiens/pose/configs/keypoints308/shutterstock_goliath_3po/sapiens2_1b_keypoints308_shutterstock_goliath_3po-1024x768.py",
-        "checkpoint": "Q:/AI/models/sapiens2/pose_1b.pth"
+        "checkpoint": "Q:/AI/models/sapiens2/pose/sapiens2_1b_pose.safetensors"
       }
     },
     "surface_fusion": {
@@ -78,7 +78,10 @@
       "runtime": {
         "python": "Q:/AI/envs/depth-pro-2/python.exe",
         "cwd": "Q:/AI/ml-depth-pro-2"
-      }
+      },
+      "video_mode": "buffered",
+      "video_window": 16,
+      "video_overlap": 4
     },
     "ml_sharp": {
       "enabled": true,
@@ -98,6 +101,15 @@
     },
     "structural_body": {
       "enabled": false
+    },
+    "video": {
+      "runtime": {
+        "python": "Q:/AI/envs/depth-pro-2/python.exe",
+        "cwd": "Q:/AI/ml-depth-pro-2"
+      },
+      "depth_mode": "buffered",
+      "depth_window": 16,
+      "depth_overlap": 4
     }
   },
   "sources": [
@@ -107,6 +119,18 @@
     },
     {
       "path": "Q:/Inputs/single_person.png"
+    },
+    {
+      "path": "Q:/Inputs/person_clip.mp4"
     }
-  ]
+  ],
+  "video": {
+    "runtime": {
+      "python": "Q:/AI/envs/depth-pro-2/python.exe",
+      "cwd": "Q:/AI/ml-depth-pro-2"
+    },
+    "depth_mode": "buffered",
+    "depth_window": 16,
+    "depth_overlap": 4
+  }
 }
