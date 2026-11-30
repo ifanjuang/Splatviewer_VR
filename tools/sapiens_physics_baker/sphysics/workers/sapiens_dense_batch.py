@@ -6,14 +6,24 @@ import sys
 import time
 from pathlib import Path
 
-from .sapiens_dense import (
-    _matting,
-    _normal,
-    _pointmap,
-    _segmentation,
-    emit,
-    vram_event,
-)
+try:
+    from .sapiens_dense import (
+        _matting,
+        _normal,
+        _pointmap,
+        _segmentation,
+        emit,
+        vram_event,
+    )
+except ImportError:
+    from sapiens_dense import (
+        _matting,
+        _normal,
+        _pointmap,
+        _segmentation,
+        emit,
+        vram_event,
+    )
 
 
 def parse_args() -> argparse.Namespace:
