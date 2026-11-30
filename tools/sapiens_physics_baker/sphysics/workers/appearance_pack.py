@@ -46,6 +46,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--output-dir", required=True)
     p.add_argument("--render-priors")
     p.add_argument("--render-priors-meta")
+    p.add_argument(
+        "--albedo-provider",
+        choices=["none", "sapiens", "marigold"],
+        default="none",
+    )
+    p.add_argument("--sapiens-albedo")
+    p.add_argument("--sapiens-albedo-meta")
     p.add_argument("--marigold-depth")
     p.add_argument("--marigold-depth-meta")
     p.add_argument("--marigold-normal")
@@ -183,12 +190,40 @@ def main() -> int:
                 )
         render_priors_meta = load_json(args.render_priors_meta)
 
+    albedo_meta: dict[str, Any] | None = None
+    albedo_source: str | None = None
+
+    if args.albedo_provider == "sapiens":
+        if not args.sapiens_albedo:
+            raise RuntimeError(
+                "Albedo provider is Sapiens2 but no --sapiens-albedo was supplied"
+            )
+        path = Path(args.sapiens_albedo)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        arr = normalized_array(np.load(path), np)
+        arrays.append(("render.albedo", arr))
+        albedo_meta = load_json(args.sapiens_albedo_meta) or {}
+        albedo_source = "sapiens2"
+    elif args.albedo_provider == "marigold":
+        if not args.marigold_albedo:
+            raise RuntimeError(
+                "Albedo provider is Marigold but no --marigold-albedo was supplied"
+            )
+        path = Path(args.marigold_albedo)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        arr = normalized_array(np.load(path), np)
+        arrays.append(("render.albedo", arr))
+        albedo_meta = load_json(args.marigold_albedo_meta) or {}
+        albedo_source = "marigold_v2"
+
     marigold_meta: dict[str, Any] = {}
 
     optional = [
         ("depth", args.marigold_depth, args.marigold_depth_meta),
         ("normal", args.marigold_normal, args.marigold_normal_meta),
-        ("albedo", args.marigold_albedo, args.marigold_albedo_meta),
+        ("albedo", None, args.marigold_albedo_meta),
     ]
     for modality, path_value, meta_value in optional:
         if not path_value:
@@ -201,6 +236,11 @@ def main() -> int:
         meta = load_json(meta_value)
         if meta is not None:
             marigold_meta[modality] = meta
+
+    if args.marigold_albedo_meta and args.albedo_provider == "marigold":
+        meta = load_json(args.marigold_albedo_meta)
+        if meta is not None:
+            marigold_meta["albedo"] = meta
 
     source_image = Path(args.source_image).resolve()
 
@@ -254,6 +294,15 @@ def main() -> int:
             "native_geometry": native_geometry,
             "marigold": marigold_meta,
             "render_priors": render_priors_meta,
+            "albedo": {
+                "provider": albedo_source,
+                "chunk": "render.albedo" if albedo_source else None,
+                "metadata": albedo_meta,
+                "paper_contract": (
+                    "Sapiens2 predicts per-pixel diffuse RGB albedo in [0,1]; "
+                    "public checkpoint availability is tracked separately."
+                ),
+            },
             "render_mode_default": "unlit_source",
             "render_layer_contract": {
                 "unlit_source": {
@@ -261,7 +310,7 @@ def main() -> int:
                     "ignores": [
                         "render.sss_mask",
                         "render.specular_ue",
-                        "marigold.albedo",
+                        "render.albedo",
                         "marigold.normal",
                     ],
                 },
@@ -269,7 +318,8 @@ def main() -> int:
                     "sss_mask": "render.sss_mask",
                     "specular": "render.specular_ue",
                     "albedo": (
-                        "marigold.albedo when present, otherwise source-derived color"
+                        "render.albedo when present; provider provenance is stored "
+                        "in manifest.albedo"
                     ),
                     "detail_normal": (
                         "marigold.normal when present; never replaces Physics Nphys"
