@@ -19,16 +19,22 @@ Run:
 
     powershell -ExecutionPolicy Bypass -File .\build_windows_ui.ps1
 
-The build uses PyInstaller `onedir`, not `onefile`.
+The build uses two PyInstaller `onedir` applications:
+
+    dist\HumanAssetBaker\HumanAssetBaker.exe
+    dist\HumanAssetBatch\HumanAssetBatch.exe
+
+`HumanAssetBaker.exe` is the windowed UI.
+
+`HumanAssetBatch.exe` is the console batch engine launched by the UI through a pipe. Keeping it separate preserves stdout/stderr progress events while the UI itself remains console-free.
 
 Reason:
 - provider Python environments remain external;
-- provider workers are included as raw Python files;
-- Sapiens2 / Depth Pro 2 / ml-sharp / Marigold / SAM 3D Body / MHR are not bundled into the UI executable.
+- provider workers are included as raw Python files in the batch package;
+- Sapiens2 / Depth Pro 2 / ml-sharp / Marigold / SAM 3D Body / MHR are not bundled;
+- the batch process remains cancellable as a process tree.
 
-Output:
-
-    dist\HumanAssetBaker\HumanAssetBaker.exe
+Distribute both folders together under the same `dist` directory.
 
 ## Base configuration
 
