@@ -1,8 +1,15 @@
-# Sapiens Physics Baker
+# Human Asset Baker (transitional folder name: Sapiens Physics Baker)
 
-Standalone image-only preprocessing/baking layer for the Splatviewer UE human-physics work.
+The accepted architecture is now **Appearance-first**. A visible Surface/Appearance asset is generated and inspected first; Human Physics is a completely optional second stage for accepted still-image assets.
 
-The baker is intentionally separate from SHARP and from the Unity/UE render backends. Its contract is an intermediate asset manifest plus cached analysis outputs.
+The baker remains separate from SHARP and from the Unity/UE render backends. The current folder/package name is retained temporarily to avoid breaking the active development branch.
+
+Architecture decision:
+- `docs/ADR-001-appearance-first-physics-optional-video.md`
+- `docs/WINDOWS_BATCH_UI.md`
+- `ARCHITECTURE_DECISION.md`
+
+Stage A will support still images, folder/batch input and video/frame sequences. Stage B Physics is still-image only initially.
 
 ## Architectural rules
 
@@ -50,10 +57,12 @@ Implemented:
 - dry-run mode.
 
 Next:
-- explicit Sapiens Pointmap ↔ MHR camera-space alignment and 3D consistency metrics;
-- skeleton/core influence field and virtual Surface/Soft/Core layers;
-- Marigold V2 native adapters;
-- UE process bridge and asset loader.
+- split the current monolithic task graph into Appearance and optional Physics graphs;
+- create the dedicated Appearance runtime package;
+- refactor dense workers for multi-input/model-resident batch execution;
+- add deterministic FFmpeg video/frame ingestion plus temporal stabilization;
+- add the standalone Windows batch UI;
+- keep the current .sphys pipeline available as a transitional physics test path.
 
 ## Running
 
