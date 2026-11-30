@@ -19,10 +19,10 @@ bool TryNumber(const TSharedPtr<FJsonObject>& Object, const TCHAR* Field, double
 FString QuoteArgument(const FString& Value)
 {
     FString Escaped = Value;
-    Escaped.ReplaceInline(TEXT("""), TEXT("\""));
-    return FString::Printf(TEXT(""%s""), *Escaped);
+    Escaped.ReplaceInline(TEXT("\""), TEXT("\\\""));
+    return FString::Printf(TEXT("\"%s\""), *Escaped);
 }
-}
+
 
 void USapiensPhysicsBakerSubsystem::Deinitialize()
 {
@@ -233,12 +233,11 @@ void USapiensPhysicsBakerSubsystem::ConsumeOutput(const FString& Chunk)
     PipeBuffer += Chunk;
 
     int32 Newline = INDEX_NONE;
-    while (PipeBuffer.FindChar(TEXT('
-'), Newline))
+    while (PipeBuffer.FindChar(TEXT('\n'), Newline))
     {
         FString Line = PipeBuffer.Left(Newline);
         PipeBuffer.RightChopInline(Newline + 1, EAllowShrinking::No);
-        Line.RemoveFromEnd(TEXT(""));
+        Line.RemoveFromEnd(TEXT("\r"));
         HandleLine(Line);
     }
 }
