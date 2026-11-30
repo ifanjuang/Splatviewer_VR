@@ -55,6 +55,7 @@ class Baker:
         self.ml_sharp_worker_script = workers / "ml_sharp.py"
         self.observed_geometry_worker_script = workers / "observed_geometry.py"
         self.scale_lock_worker_script = workers / "scale_lock.py"
+        self.render_priors_worker_script = workers / "render_priors.py"
         self.appearance_pack_worker_script = workers / "appearance_pack.py"
         self.runtime_pack_worker_script = workers / "runtime_pack.py"
 
@@ -94,6 +95,9 @@ class Baker:
 
         fusion_tasks = self._build_surface_fusion_task(seg, matting, observed, normal)
         fusion = fusion_tasks[0] if fusion_tasks else None
+
+        render_prior_tasks = self._build_render_priors_task(seg)
+        render_priors = render_prior_tasks[0] if render_prior_tasks else None
 
         if self.job.physics_enabled and fusion is None:
             raise ValueError(
@@ -144,6 +148,7 @@ class Baker:
             observed,
             depth_pro2,
             scale_lock,
+            render_priors,
             marigold_by_name.get("marigold.depth"),
             marigold_by_name.get("marigold.normal"),
             marigold_by_name.get("marigold.albedo"),
@@ -156,6 +161,7 @@ class Baker:
         tasks.extend(depth_pro2_tasks)
         tasks.extend(observed_tasks)
         tasks.extend(fusion_tasks)
+        tasks.extend(render_prior_tasks)
         tasks.extend(pose_tasks)
         tasks.extend(structural_tasks)
         tasks.extend(scale_tasks)
@@ -856,6 +862,59 @@ class Baker:
             },
         )]
 
+    def _build_render_priors_task(
+        self,
+        segmentation: Task | None,
+    ) -> list[Task]:
+        spec = self.job.raw.get("render_priors") or {}
+        if spec.get("enabled", True) is False:
+            return []
+        if segmentation is None:
+            emit(
+                "task_unavailable",
+                task="render.priors",
+                reason="requires Sapiens segmentation probabilities",
+            )
+            return []
+
+        runtime = spec.get("runtime") or self.job.sapiens.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+        skin_specular = float(spec.get("skin_specular_ue", 0.35))
+        dielectric_specular = float(spec.get("dielectric_specular_ue", 0.50))
+
+        argv = [
+            python,
+            str(self.render_priors_worker_script),
+            "--segmentation",
+            str(self._task_dir(segmentation) / "segmentation.npz"),
+            "--segmentation-meta",
+            str(self._task_dir(segmentation) / "segmentation_meta.json"),
+            "--output-dir",
+            "__TASK_OUTPUT__",
+            "--skin-specular-ue",
+            str(skin_specular),
+            "--dielectric-specular-ue",
+            str(dielectric_specular),
+        ]
+
+        return [Task(
+            name="render.priors",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["render_priors.npz", "render_priors_meta.json"],
+            signature={
+                "provider": "human_asset_baker",
+                "worker": "render_priors.v1",
+                "segmentation_cache_key": self._task_key(segmentation),
+                "settings": {
+                    "skin_specular_ue": skin_specular,
+                    "dielectric_specular_ue": dielectric_specular,
+                    "sss_source": "sapiens_skin_probability",
+                },
+            },
+        )]
+
     def _build_marigold_task(self, modality: str) -> list[Task]:
         cfg = self.job.marigold
         spec = cfg.get(modality) or {}
@@ -932,6 +991,7 @@ class Baker:
         observed: Task | None,
         depth_pro2: Task | None,
         scale_lock: Task | None,
+        render_priors: Task | None,
         marigold_depth: Task | None,
         marigold_normal: Task | None,
         marigold_albedo: Task | None,
@@ -990,6 +1050,15 @@ class Baker:
         if depth_pro2 is not None:
             dependencies["depth_pro2"] = self._task_key(depth_pro2)
 
+        if render_priors is not None:
+            argv += [
+                "--render-priors",
+                str(self._task_dir(render_priors) / "render_priors.npz"),
+                "--render-priors-meta",
+                str(self._task_dir(render_priors) / "render_priors_meta.json"),
+            ]
+            dependencies["render_priors"] = self._task_key(render_priors)
+
         for modality, task, filename in (
             ("depth", marigold_depth, "depth.npy"),
             ("normal", marigold_normal, "normal.npy"),
@@ -1011,7 +1080,7 @@ class Baker:
             outputs=["asset.sapp", "appearance_manifest.json"],
             signature={
                 "provider": "human_asset_baker",
-                "worker": "appearance_pack.v2",
+                "worker": "appearance_pack.v3",
                 "geometry_engine": self.job.geometry_engine,
                 "dependencies": dependencies,
             },
