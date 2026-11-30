@@ -71,12 +71,18 @@ def main() -> int:
     input_dir.mkdir(parents=True,exist_ok=True)
     run_dir.mkdir(parents=True,exist_ok=True)
 
-    staged=input_dir/(source.stem+source.suffix.lower())
-    if not staged.exists():
-        try:
-            os.link(source,staged)
-        except OSError:
-            shutil.copy2(source,staged)
+    official_ext={".jpg",".jpeg",".png",".webp"}
+    if source.suffix.lower() in official_ext:
+        staged=input_dir/(source.stem+source.suffix.lower())
+        if not staged.exists():
+            try:
+                os.link(source,staged)
+            except OSError:
+                shutil.copy2(source,staged)
+    else:
+        staged=input_dir/(source.stem+".png")
+        if not cv2.imwrite(str(staged),image):
+            raise RuntimeError(f"Could not convert unsupported Marigold input to PNG: {source}")
 
     cmd=[
         sys.executable,str(infer_script),
