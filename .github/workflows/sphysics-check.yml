@@ -185,6 +185,53 @@ jobs:
           assert "geometry.ml_sharp" not in names
           assert "geometry.depth_pro2" not in names
 
+          # Auto Albedo prefers Sapiens2 when a verified provider exists,
+          # otherwise falls back to Marigold.
+          assert "sapiens.albedo" not in names
+          assert "marigold.albedo" in names
+
+          raw_no_albedo = json.loads(json.dumps(raw))
+          raw_no_albedo["appearance"]["albedo"]["provider"] = "none"
+          no_albedo_names = [
+              task.name
+              for task in Baker(
+                  Job(path=root / "job-no-albedo.json", raw=raw_no_albedo),
+                  dry_run=True,
+              ).build_tasks()
+          ]
+          assert "sapiens.albedo" not in no_albedo_names
+          assert "marigold.albedo" not in no_albedo_names
+
+          raw_sapiens_albedo_missing = json.loads(json.dumps(raw))
+          raw_sapiens_albedo_missing["appearance"]["albedo"]["provider"] = "sapiens"
+          try:
+              Baker(
+                  Job(path=root / "job-sapiens-albedo-missing.json", raw=raw_sapiens_albedo_missing),
+                  dry_run=True,
+              ).build_tasks()
+          except ValueError as exc:
+              assert "Sapiens2 Albedo" in str(exc)
+          else:
+              raise AssertionError("Forced Sapiens2 Albedo must fail without a verified provider")
+
+          raw_sapiens_albedo = json.loads(json.dumps(raw))
+          raw_sapiens_albedo["appearance"]["albedo"]["provider"] = "auto"
+          raw_sapiens_albedo["sapiens"]["tasks"]["albedo"] = {
+              "enabled": True,
+              "command": [sys.executable, "-c", "print('placeholder verified provider')"],
+              "outputs": ["albedo.npy", "albedo_meta.json"],
+              "version": "verified-test-provider",
+          }
+          sapiens_albedo_names = [
+              task.name
+              for task in Baker(
+                  Job(path=root / "job-sapiens-albedo.json", raw=raw_sapiens_albedo),
+                  dry_run=True,
+              ).build_tasks()
+          ]
+          assert "sapiens.albedo" in sapiens_albedo_names
+          assert "marigold.albedo" not in sapiens_albedo_names
+
           raw_sap_dp2 = json.loads(json.dumps(raw))
           raw_sap_dp2["depth_pro2"]["enabled"] = True
           raw_sap_dp2["depth_pro2"]["runtime"]["python"] = sys.executable
@@ -471,6 +518,30 @@ jobs:
               encoding="utf-8",
           )
 
+          albedo = root / "albedo.npy"
+          np.save(
+              albedo,
+              np.array(
+                  [
+                      [[0.10, 0.20], [0.30, 0.40]],
+                      [[0.50, 0.60], [0.70, 0.80]],
+                      [[0.90, 1.00], [0.25, 0.75]],
+                  ],
+                  dtype=np.float32,
+              ),
+          )
+          albedo_meta = root / "albedo_meta.json"
+          albedo_meta.write_text(
+              json.dumps({
+                  "schema": "sphysics.marigold_v2.v1",
+                  "modality": "albedo",
+                  "convention": {
+                      "output_color_space": "sRGB",
+                  },
+              }),
+              encoding="utf-8",
+          )
+
           appearance_out = root / "appearance"
           appearance_worker = Path(
               "tools/sapiens_physics_baker/sphysics/workers/appearance_pack.py"
@@ -484,6 +555,9 @@ jobs:
               "--scale-lock", str(scale_lock),
               "--source-image", str(source),
               "--source-sha256", "0" * 64,
+              "--albedo-provider", "marigold",
+              "--marigold-albedo", str(albedo),
+              "--marigold-albedo-meta", str(albedo_meta),
               "--output-dir", str(appearance_out),
           ])
 
@@ -504,6 +578,14 @@ jobs:
           assert appearance_manifest["physics_required"] is False
           assert appearance_manifest["geometry_engine"] == "sapiens"
           assert appearance_manifest["scale"]["global_scale_factor"] == 1.25
+
+          assert appearance_manifest["albedo"]["provider"] == "marigold_v2"
+          assert appearance_manifest["albedo"]["chunk"] == "render.albedo"
+          appearance_chunk_names = {
+              chunk["name"] for chunk in appearance_manifest["chunks"]
+          }
+          assert "render.albedo" in appearance_chunk_names
+          assert "marigold.albedo" not in appearance_chunk_names
 
           vertex_chunk = next(
               chunk for chunk in appearance_manifest["chunks"]
