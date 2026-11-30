@@ -75,6 +75,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--controller-cell-px", type=int, default=12)
     p.add_argument("--max-observed-controllers", type=int, default=8000)
     p.add_argument("--uv-cost-weight", type=float, default=0.25)
+    p.add_argument("--mechanical-profile")
     return p.parse_args()
 
 
@@ -358,6 +359,270 @@ def refine_bindings_to_triangles(observed_pos,bind_vertex,body,faces,skin_idx,sk
     return face_out,bary_out,point_out,skin_idx_out,skin_w_out,region_out
 
 
+def joint_mechanical_target(name: str):
+    """
+    Return dimensionless simulation priors for one MHR rig influence.
+
+    These values are intentionally not anatomical measurements. They are
+    smooth control priors derived from the canonical MHR rig so the source
+    image never needs a separate cheek/nose/ear detector.
+    """
+    n=name.lower()
+
+    # structural_attachment, jaw_attachment, softness, sliding,
+    # volume_preservation, damping, max_displacement_fraction
+    if "cheek" in n:
+        return (0.35,0.20,0.85,0.40,0.92,0.55,0.35)
+    if "lip" in n or "mouth" in n:
+        return (0.30,0.35,0.75,0.30,0.88,0.60,0.28)
+    if "ear" in n:
+        return (0.50,0.05,0.60,0.20,0.75,0.55,0.30)
+    if "nose" in n:
+        return (0.82,0.03,0.24,0.07,0.86,0.75,0.12)
+    if "jaw" in n or "chin" in n:
+        return (0.22,0.96,0.24,0.06,0.95,0.80,0.12)
+    if "eye" in n or "lid" in n:
+        return (0.78,0.02,0.20,0.06,0.90,0.80,0.10)
+    if "brow" in n or "forehead" in n or "skull" in n:
+        return (0.96,0.01,0.08,0.02,0.96,0.88,0.06)
+    if "head" in n:
+        return (0.93,0.02,0.12,0.03,0.95,0.85,0.07)
+    if "neck" in n:
+        return (0.86,0.02,0.22,0.05,0.95,0.78,0.10)
+
+    # Body-wide fallback. Region/Core fields remain the primary body model;
+    # these values only provide a continuous mechanical control field.
+    return (0.68,0.00,0.42,0.10,0.92,0.68,0.22)
+
+
+def build_mechanical_fields(raw_idx,raw_w,names,np):
+    targets=np.asarray([joint_mechanical_target(n) for n in names],dtype=np.float32)
+    weights=np.asarray(raw_w,dtype=np.float32)
+    denom=np.clip(weights.sum(axis=1,keepdims=True),1e-8,None)
+    weights=weights/denom
+
+    fields=np.zeros((len(raw_idx),targets.shape[1]),dtype=np.float32)
+    for k in range(raw_idx.shape[1]):
+        fields+=targets[raw_idx[:,k]]*weights[:,k:k+1]
+
+    # Clamp because upstream skin weights can contain tiny numerical noise.
+    fields=np.clip(fields,0.0,1.0)
+    return {
+        "structural_attachment":fields[:,0],
+        "jaw_attachment":fields[:,1],
+        "softness":fields[:,2],
+        "sliding":fields[:,3],
+        "volume_preservation":fields[:,4],
+        "damping":fields[:,5],
+        "max_displacement_fraction":fields[:,6],
+    }
+
+
+def apply_mechanical_profile_override(fields,path,vertex_count,np):
+    if not path:
+        return fields,"mhr_rig_priors"
+    profile=np.load(path)
+    out={k:np.asarray(v,dtype=np.float32).copy() for k,v in fields.items()}
+    for key in list(out):
+        if key not in profile:
+            continue
+        value=np.asarray(profile[key],dtype=np.float32).reshape(-1)
+        if len(value)!=vertex_count:
+            raise RuntimeError(
+                f"Mechanical profile {key} has {len(value)} values; expected {vertex_count}"
+            )
+        out[key]=np.clip(value,0.0,1.0)
+    return out,"authored_profile_override"
+
+
+def rasterize_mhr_projection(body,faces,K,source_w,source_h,raster_w,raster_h,np):
+    """
+    Rasterize the fitted MHR body into the same raster used by the observed
+    Sapiens surface. Barycentrics are perspective-correct, so a source pixel
+    maps to a true point on the visible MHR triangle rather than to a nearest
+    3D vertex.
+    """
+    zbuffer=np.full((raster_h,raster_w),np.inf,dtype=np.float32)
+    face_map=np.full((raster_h,raster_w),-1,dtype=np.int32)
+    bary_map=np.zeros((raster_h,raster_w,3),dtype=np.float32)
+
+    z=body[:,2].astype(np.float64)
+    projected=np.full((len(body),2),np.nan,dtype=np.float64)
+    good=z>1e-8
+    u=K[0,0]*body[good,0]/z[good]+K[0,2]
+    v=K[1,1]*body[good,1]/z[good]+K[1,2]
+    projected[good,0]=u*max(1,raster_w-1)/max(1,source_w-1)
+    projected[good,1]=v*max(1,raster_h-1)/max(1,source_h-1)
+
+    for fi,tri in enumerate(faces):
+        tri=np.asarray(tri,dtype=np.int64)
+        tz=z[tri]
+        if np.any(~np.isfinite(tz)) or np.any(tz<=1e-8):
+            continue
+        p=projected[tri]
+        if not np.isfinite(p).all():
+            continue
+
+        x0,y0=p[0]; x1,y1=p[1]; x2,y2=p[2]
+        denom=(y1-y2)*(x0-x2)+(x2-x1)*(y0-y2)
+        if abs(float(denom))<1e-10:
+            continue
+
+        xmin=max(0,int(math.floor(min(x0,x1,x2))))
+        xmax=min(raster_w-1,int(math.ceil(max(x0,x1,x2))))
+        ymin=max(0,int(math.floor(min(y0,y1,y2))))
+        ymax=min(raster_h-1,int(math.ceil(max(y0,y1,y2))))
+        if xmin>xmax or ymin>ymax:
+            continue
+
+        yy,xx=np.mgrid[ymin:ymax+1,xmin:xmax+1]
+        l0=((y1-y2)*(xx-x2)+(x2-x1)*(yy-y2))/denom
+        l1=((y2-y0)*(xx-x2)+(x0-x2)*(yy-y2))/denom
+        l2=1.0-l0-l1
+        inside=(l0>=-1e-5)&(l1>=-1e-5)&(l2>=-1e-5)
+        if not np.any(inside):
+            continue
+
+        invz=l0/tz[0]+l1/tz[1]+l2/tz[2]
+        valid=inside&(invz>1e-12)
+        if not np.any(valid):
+            continue
+        depth=np.zeros_like(invz,dtype=np.float64)
+        depth[valid]=1.0/invz[valid]
+
+        current=zbuffer[ymin:ymax+1,xmin:xmax+1]
+        update=valid&(depth<current)
+        if not np.any(update):
+            continue
+
+        beta0=np.zeros_like(invz,dtype=np.float64)
+        beta1=np.zeros_like(invz,dtype=np.float64)
+        beta2=np.zeros_like(invz,dtype=np.float64)
+        beta0[valid]=(l0[valid]/tz[0])/invz[valid]
+        beta1[valid]=(l1[valid]/tz[1])/invz[valid]
+        beta2[valid]=(l2[valid]/tz[2])/invz[valid]
+
+        current[update]=depth[update].astype(np.float32)
+        fmap=face_map[ymin:ymax+1,xmin:xmax+1]
+        fmap[update]=fi
+        bmap=bary_map[ymin:ymax+1,xmin:xmax+1]
+        bmap[...,0][update]=beta0[update].astype(np.float32)
+        bmap[...,1][update]=beta1[update].astype(np.float32)
+        bmap[...,2][update]=beta2[update].astype(np.float32)
+
+    zbuffer[~np.isfinite(zbuffer)]=np.nan
+    return face_map,bary_map,zbuffer
+
+
+def interpolate_vertex_field_for_bindings(face_ids,bary,bind_vertex,faces,field,np):
+    out=np.empty(len(face_ids),dtype=np.float32)
+    for i,fi in enumerate(face_ids):
+        if int(fi)>=0:
+            tri=faces[int(fi)]
+            out[i]=float(
+                field[int(tri[0])]*bary[i,0]
+                +field[int(tri[1])]*bary[i,1]
+                +field[int(tri[2])]*bary[i,2]
+            )
+        else:
+            out[i]=float(field[int(bind_vertex[i])])
+    return np.clip(out,0.0,1.0)
+
+
+def apply_projected_bindings(
+    selected,
+    surface,
+    body,
+    faces,
+    skin_idx,
+    skin_w,
+    body_regions,
+    fallback_vertex,
+    fallback_face,
+    fallback_bary,
+    fallback_point,
+    fallback_skin_idx,
+    fallback_skin_w,
+    fallback_region,
+    face_map,
+    bary_map,
+    depth_map,
+    body_diag,
+    np,
+):
+    xy=np.asarray(surface["source_grid_xy"],dtype=np.int32)[selected]
+    observed=np.asarray(surface["vertices"],dtype=np.float32)[selected]
+    geom_conf=np.asarray(surface["geometry_confidence"],dtype=np.float32)[selected]
+    labels=np.asarray(surface["semantic_label"],dtype=np.uint8)[selected]
+
+    bind_vertex=fallback_vertex.copy()
+    bind_face=fallback_face.copy()
+    bind_bary=fallback_bary.copy()
+    bind_point=fallback_point.copy()
+    out_skin_idx=fallback_skin_idx.copy()
+    out_skin_w=fallback_skin_w.copy()
+    out_region=fallback_region.copy()
+    source=np.zeros(len(selected),dtype=np.uint8)  # 0 fallback, 1 projected
+    corr_conf=np.clip(geom_conf,0.0,1.0).astype(np.float32)
+
+    for i,(x,y) in enumerate(xy):
+        if x<0 or y<0 or y>=face_map.shape[0] or x>=face_map.shape[1]:
+            continue
+        fi=int(face_map[y,x])
+        if fi<0:
+            continue
+
+        bary=np.asarray(bary_map[y,x],dtype=np.float32)
+        if not np.isfinite(bary).all() or abs(float(bary.sum())-1.0)>0.05:
+            continue
+
+        tri=faces[fi]
+        point=(
+            body[int(tri[0])]*bary[0]
+            +body[int(tri[1])]*bary[1]
+            +body[int(tri[2])]*bary[2]
+        ).astype(np.float32)
+
+        bind_face[i]=fi
+        bind_bary[i]=bary
+        bind_point[i]=point
+        bind_vertex[i]=int(tri[int(np.argmax(bary))])
+        si,sw=interpolate_triangle_skin(tri,bary,skin_idx,skin_w,np)
+        out_skin_idx[i]=si
+        out_skin_w[i]=sw
+
+        region_score={}
+        for corner,vertex in enumerate(tri):
+            rid=int(body_regions[int(vertex)])
+            region_score[rid]=region_score.get(rid,0.0)+float(bary[corner])
+        out_region[i]=max(region_score.items(),key=lambda item:item[1])[0]
+        source[i]=1
+
+        # Structural body may legitimately sit behind clothing. Penalize an
+        # MHR surface that incorrectly appears in front of the observation much
+        # more strongly than a body surface lying behind an outer shell.
+        mhr_z=float(depth_map[y,x])
+        obs_z=float(observed[i,2])
+        if math.isfinite(mhr_z) and math.isfinite(obs_z):
+            front_violation=max(0.0,obs_z-mhr_z)
+            behind=max(0.0,mhr_z-obs_z)
+            front_sigma=max(1e-5,0.015*body_diag)
+            shell=int(labels[i]) in SHELL_LABELS
+            behind_sigma=max(1e-5,(0.14 if shell else 0.05)*body_diag)
+            depth_agreement=math.exp(
+                -front_violation/front_sigma
+                -behind/behind_sigma
+            )
+            corr_conf[i]=float(
+                np.clip(math.sqrt(max(0.0,float(geom_conf[i])))*depth_agreement,0.0,1.0)
+            )
+
+    return (
+        bind_vertex,bind_face,bind_bary,bind_point,
+        out_skin_idx,out_skin_w,out_region,source,corr_conf
+    )
+
+
 def controller_priority(surface,meta,joint_uv,cell_px,max_controllers,np):
     xy=np.asarray(surface["source_grid_xy"],dtype=np.int32)
     labels=np.asarray(surface["semantic_label"],dtype=np.uint8)
@@ -457,6 +722,11 @@ def main() -> int:
             local_rot[j]=global_rot[p].T@global_rot[j]
             delta=joints[j]-joints[p]; local_offset[j]=global_rot[p].T@delta; bone_length[j]=float(np.linalg.norm(delta))
 
+    mechanical_fields=build_mechanical_fields(raw_idx,raw_w,names,np)
+    mechanical_fields,mechanical_profile_source=apply_mechanical_profile_override(
+        mechanical_fields,args.mechanical_profile,len(vertices_raw),np
+    )
+
     skin_idx,skin_w,structural,core_map=remap_skin_influences(raw_idx,raw_w,names,parents,np)
     joint_regions=np.asarray([classify_joint(n) for n in names],dtype=np.uint8)
     body_regions=body_region_from_skin(skin_idx,skin_w,joint_regions,np)
@@ -486,10 +756,52 @@ def main() -> int:
     all_normal=np.asarray(surface["normal_phys"],dtype=np.float32)
     opos=all_pos[selected]; ouv=all_uv[selected]; olab=all_label[selected]; oconf=all_conf[selected]; onormal=all_normal[selected]
     emit("phase",phase="bind_observed_surface",progress=0.0,controllers=len(selected),cell_px=effective)
-    bind=nearest_body_binding(opos,ouv,olab,body,body_uv,body_regions,args.uv_cost_weight,np)
-    bind_face,bind_bary,bind_point,oskin_idx,oskin_w,oregion=refine_bindings_to_triangles(
-        opos,bind,body,faces,skin_idx,skin_w,body_regions,np
+
+    # Fallback binding remains available for pixels where fitted MHR is not
+    # visible in the source camera.
+    fallback_vertex=nearest_body_binding(
+        opos,ouv,olab,body,body_uv,body_regions,args.uv_cost_weight,np
     )
+    (
+        fallback_face,fallback_bary,fallback_point,
+        fallback_skin_idx,fallback_skin_w,fallback_region
+    )=refine_bindings_to_triangles(
+        opos,fallback_vertex,body,faces,skin_idx,skin_w,body_regions,np
+    )
+
+    raster_h,raster_w=[int(x) for x in meta["raster_size_hw"]]
+    emit("phase",phase="project_mhr_correspondence",progress=0.0,raster_size_hw=[raster_h,raster_w])
+    projection_face,projection_bary,projection_depth=rasterize_mhr_projection(
+        body,faces,K,source_w,source_h,raster_w,raster_h,np
+    )
+    body_diag=max(
+        float(np.linalg.norm(np.nanmax(body,axis=0)-np.nanmin(body,axis=0))),
+        1e-5,
+    )
+    (
+        bind,bind_face,bind_bary,bind_point,
+        oskin_idx,oskin_w,oregion,binding_source,correspondence_confidence
+    )=apply_projected_bindings(
+        selected,surface,body,faces,skin_idx,skin_w,body_regions,
+        fallback_vertex,fallback_face,fallback_bary,fallback_point,
+        fallback_skin_idx,fallback_skin_w,fallback_region,
+        projection_face,projection_bary,projection_depth,body_diag,np
+    )
+    emit(
+        "phase",
+        phase="project_mhr_correspondence",
+        progress=1.0,
+        projected_controllers=int(np.sum(binding_source==1)),
+        fallback_controllers=int(np.sum(binding_source==0)),
+    )
+
+    observed_mechanical={
+        key:interpolate_vertex_field_for_bindings(
+            bind_face,bind_bary,bind,faces,value,np
+        )
+        for key,value in mechanical_fields.items()
+    }
+
     offset=opos-bind_point
     okind=np.asarray([0 if int(x) in BODY_LABELS else 1 if int(x) in SHELL_LABELS else 2 for x in olab],dtype=np.uint8)
     emit("phase",phase="bind_observed_surface",progress=1.0)
@@ -506,7 +818,16 @@ def main() -> int:
         body_surface=body.astype(np.float32),body_soft=soft.astype(np.float32),body_core=core.astype(np.float32),
         body_core_anchor=anchor.astype(np.float32),body_core_direction=direction.astype(np.float16),body_core_radius=radius,
         body_region=body_regions,body_soft_fraction=soft_frac.astype(np.float16),body_core_fraction=core_frac.astype(np.float16),
+        body_mechanical_structural_attachment=mechanical_fields["structural_attachment"].astype(np.float16),
+        body_mechanical_jaw_attachment=mechanical_fields["jaw_attachment"].astype(np.float16),
+        body_mechanical_softness=mechanical_fields["softness"].astype(np.float16),
+        body_mechanical_sliding=mechanical_fields["sliding"].astype(np.float16),
+        body_mechanical_volume_preservation=mechanical_fields["volume_preservation"].astype(np.float16),
+        body_mechanical_damping=mechanical_fields["damping"].astype(np.float16),
+        body_mechanical_max_displacement_fraction=mechanical_fields["max_displacement_fraction"].astype(np.float16),
         body_mass_weight=mass,body_faces=faces,body_edges=edges,body_skin_indices=skin_idx,body_skin_weights=skin_w.astype(np.float16),
+        mhr_projection_triangle=projection_face,mhr_projection_barycentric=projection_bary.astype(np.float16),
+        mhr_projection_depth=projection_depth.astype(np.float32),
         joint_positions=joints.astype(np.float32),joint_global_rotations=global_rot,joint_local_rotations=local_rot,
         joint_local_rest_offset=local_offset,joint_bone_length=bone_length,joint_parent=parents,joint_physics_parent=physics_parent,
         joint_structural_mask=structural.astype(np.uint8),joint_region=joint_regions,joint_mass_fraction=joint_mass.astype(np.float32),
@@ -516,7 +837,16 @@ def main() -> int:
         observed_body_bind_barycentric=bind_bary.astype(np.float16),
         observed_body_bind_point=bind_point.astype(np.float32),
         observed_body_region=oregion,observed_skin_indices=oskin_idx,
-        observed_skin_weights=oskin_w.astype(np.float16),observed_rest_offset=offset.astype(np.float32))
+        observed_skin_weights=oskin_w.astype(np.float16),observed_rest_offset=offset.astype(np.float32),
+        observed_binding_source=binding_source,
+        observed_correspondence_confidence=correspondence_confidence.astype(np.float16),
+        observed_mechanical_structural_attachment=observed_mechanical["structural_attachment"].astype(np.float16),
+        observed_mechanical_jaw_attachment=observed_mechanical["jaw_attachment"].astype(np.float16),
+        observed_mechanical_softness=observed_mechanical["softness"].astype(np.float16),
+        observed_mechanical_sliding=observed_mechanical["sliding"].astype(np.float16),
+        observed_mechanical_volume_preservation=observed_mechanical["volume_preservation"].astype(np.float16),
+        observed_mechanical_damping=observed_mechanical["damping"].astype(np.float16),
+        observed_mechanical_max_displacement_fraction=observed_mechanical["max_displacement_fraction"].astype(np.float16))
 
     unknown=int(np.sum(body_regions==REGION_UNKNOWN)); structural_count=int(np.sum(structural))
     metadata={
@@ -524,6 +854,22 @@ def main() -> int:
         "scale":scale_meta,"body_vertex_count":len(body),"body_face_count":len(faces),
         "body_edge_count":len(edges),"joint_count":len(names),"structural_joint_count":structural_count,
         "observed_controller_count":len(selected),"observed_controller_cell_px":effective,
+        "correspondence":{
+            "method":"source_camera_mhr_zbuffer_then_fallback",
+            "projected_controller_count":int(np.sum(binding_source==1)),
+            "fallback_controller_count":int(np.sum(binding_source==0)),
+            "mean_confidence":float(np.mean(correspondence_confidence)) if len(correspondence_confidence) else 0.0,
+            "raster_size_hw":[raster_h,raster_w],
+            "perspective_correct_barycentrics":True,
+        },
+        "mechanical_profile":{
+            "source":mechanical_profile_source,
+            "fields":[
+                "structural_attachment","jaw_attachment","softness","sliding",
+                "volume_preservation","damping","max_displacement_fraction"
+            ],
+            "note":"Dimensionless MHR-rig-derived simulation priors, not anatomical measurements."
+        },
         "observed_kind_counts":{"body":int(np.sum(okind==0)),"shell":int(np.sum(okind==1)),"other":int(np.sum(okind==2))},
         "region_names":REGION_NAMES,"body_region_counts":{REGION_NAMES[i]:int(np.sum(body_regions==i)) for i in range(len(REGION_NAMES))},
         "joint_names":names,
@@ -531,11 +877,12 @@ def main() -> int:
         "mass_model":{"type":"normalized_area_times_core_radius","note":"Total mass is assigned later; tessellation density does not set physical mass."},
         "notes":[
             "MHR low-LOD envelope is the complete body proxy, including occluded/backside regions.",
-            "Observed controllers use semantic/UV-aware coarse MHR binding, then refine onto an incident MHR triangle with constrained barycentric coordinates.",
+            "Observed controllers first use source-camera MHR z-buffer projection with perspective-correct barycentrics; semantic/UV nearest binding is fallback only where no projected MHR triangle is visible.",
             "Barycentric skin weights are interpolated from the bound triangle; the legacy nearest-vertex index is retained only as a coarse/debug reference.",
             "Sapiens observed controllers bind visible geometry to the MHR structure; they do not invent hidden anatomy.",
             "Surface/Soft/Core depths are dimensionless simulation priors by body region, not anatomical measurements.",
-            "Facial micro/helper/twist joints are collapsed only for mechanical core anchoring; full MHR skinning remains the source.",
+            "Facial micro/helper/twist joints are collapsed only for mechanical core anchoring; raw MHR skin weights remain available to generate continuous facial mechanical priors.",
+            "Cheek/lip/ear/nose/jaw behavior is inferred from canonical MHR rig influences, not redetected from the source image.",
             "Clothing/hair/shoes are shell controllers and are not converted into body Soft/Core thickness."
         ],
         "quality_flags":[]
