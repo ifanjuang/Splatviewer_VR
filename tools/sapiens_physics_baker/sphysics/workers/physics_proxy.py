@@ -251,6 +251,113 @@ def nearest_body_binding(observed_pos,observed_uv,observed_labels,body_pos,body_
     return result
 
 
+def build_vertex_face_adjacency(faces, vertex_count):
+    adjacency=[[] for _ in range(vertex_count)]
+    for fi,tri in enumerate(faces):
+        adjacency[int(tri[0])].append(fi)
+        adjacency[int(tri[1])].append(fi)
+        adjacency[int(tri[2])].append(fi)
+    return adjacency
+
+
+def closest_point_triangle(p,a,b,c,np):
+    # Real-Time Collision Detection (Christer Ericson), constrained barycentrics.
+    ab=b-a; ac=c-a; ap=p-a
+    d1=float(np.dot(ab,ap)); d2=float(np.dot(ac,ap))
+    if d1<=0.0 and d2<=0.0: return a.copy(),np.asarray([1.0,0.0,0.0],dtype=np.float32)
+    bp=p-b; d3=float(np.dot(ab,bp)); d4=float(np.dot(ac,bp))
+    if d3>=0.0 and d4<=d3: return b.copy(),np.asarray([0.0,1.0,0.0],dtype=np.float32)
+    vc=d1*d4-d3*d2
+    if vc<=0.0 and d1>=0.0 and d3<=0.0:
+        v=d1/max(d1-d3,1e-12)
+        return (a+v*ab).astype(np.float32),np.asarray([1.0-v,v,0.0],dtype=np.float32)
+    cp=p-c; d5=float(np.dot(ab,cp)); d6=float(np.dot(ac,cp))
+    if d6>=0.0 and d5<=d6: return c.copy(),np.asarray([0.0,0.0,1.0],dtype=np.float32)
+    vb=d5*d2-d1*d6
+    if vb<=0.0 and d2>=0.0 and d6<=0.0:
+        w=d2/max(d2-d6,1e-12)
+        return (a+w*ac).astype(np.float32),np.asarray([1.0-w,0.0,w],dtype=np.float32)
+    va=d3*d6-d5*d4
+    if va<=0.0 and (d4-d3)>=0.0 and (d5-d6)>=0.0:
+        bc=c-b
+        w=(d4-d3)/max((d4-d3)+(d5-d6),1e-12)
+        return (b+w*bc).astype(np.float32),np.asarray([0.0,1.0-w,w],dtype=np.float32)
+    denom=1.0/max(va+vb+vc,1e-12)
+    v=vb*denom; w=vc*denom; u=1.0-v-w
+    q=u*a+v*b+w*c
+    return q.astype(np.float32),np.asarray([u,v,w],dtype=np.float32)
+
+
+def interpolate_triangle_skin(tri,bary,skin_idx,skin_w,np):
+    acc={}
+    for corner,vertex in enumerate(tri):
+        bw=float(bary[corner])
+        if bw<=1e-8: continue
+        for joint,weight in zip(skin_idx[int(vertex)],skin_w[int(vertex)]):
+            value=bw*float(weight)
+            if value<=1e-8: continue
+            j=int(joint); acc[j]=acc.get(j,0.0)+value
+    if not acc:
+        v=int(tri[int(np.argmax(bary))])
+        return skin_idx[v].copy(),skin_w[v].copy()
+    items=sorted(acc.items(),key=lambda item:item[1],reverse=True)[:4]
+    out_idx=np.zeros(4,dtype=np.int32); out_w=np.zeros(4,dtype=np.float32)
+    total=sum(weight for _,weight in items) or 1.0
+    for k,(joint,weight) in enumerate(items):
+        out_idx[k]=joint; out_w[k]=weight/total
+    return out_idx,out_w
+
+
+def refine_bindings_to_triangles(observed_pos,bind_vertex,body,faces,skin_idx,skin_w,body_regions,np):
+    adjacency=build_vertex_face_adjacency(faces,len(body))
+    n=len(observed_pos)
+    face_out=np.full(n,-1,dtype=np.int32)
+    bary_out=np.zeros((n,3),dtype=np.float32)
+    point_out=np.empty((n,3),dtype=np.float32)
+    skin_idx_out=np.zeros((n,4),dtype=np.int32)
+    skin_w_out=np.zeros((n,4),dtype=np.float32)
+    region_out=np.zeros(n,dtype=np.uint8)
+
+    for i,(p,v0) in enumerate(zip(observed_pos,bind_vertex)):
+        candidates=adjacency[int(v0)]
+        if not candidates:
+            point_out[i]=body[int(v0)]
+            bary_out[i]=[1.0,0.0,0.0]
+            skin_idx_out[i]=skin_idx[int(v0)]
+            skin_w_out[i]=skin_w[int(v0)]
+            region_out[i]=body_regions[int(v0)]
+            continue
+
+        best_face=-1; best_dist=float("inf"); best_point=None; best_bary=None
+        for fi in candidates:
+            tri=faces[int(fi)]
+            q,bary=closest_point_triangle(
+                p,
+                body[int(tri[0])],
+                body[int(tri[1])],
+                body[int(tri[2])],
+                np,
+            )
+            dist=float(np.dot(p-q,p-q))
+            if dist<best_dist:
+                best_dist=dist; best_face=int(fi); best_point=q; best_bary=bary
+
+        tri=faces[best_face]
+        face_out[i]=best_face
+        point_out[i]=best_point
+        bary_out[i]=best_bary
+        si,sw=interpolate_triangle_skin(tri,best_bary,skin_idx,skin_w,np)
+        skin_idx_out[i]=si; skin_w_out[i]=sw
+
+        region_score={}
+        for corner,vertex in enumerate(tri):
+            rid=int(body_regions[int(vertex)])
+            region_score[rid]=region_score.get(rid,0.0)+float(best_bary[corner])
+        region_out[i]=max(region_score.items(),key=lambda item:item[1])[0]
+
+    return face_out,bary_out,point_out,skin_idx_out,skin_w_out,region_out
+
+
 def controller_priority(surface,meta,joint_uv,cell_px,max_controllers,np):
     xy=np.asarray(surface["source_grid_xy"],dtype=np.int32)
     labels=np.asarray(surface["semantic_label"],dtype=np.uint8)
@@ -380,7 +487,10 @@ def main() -> int:
     opos=all_pos[selected]; ouv=all_uv[selected]; olab=all_label[selected]; oconf=all_conf[selected]; onormal=all_normal[selected]
     emit("phase",phase="bind_observed_surface",progress=0.0,controllers=len(selected),cell_px=effective)
     bind=nearest_body_binding(opos,ouv,olab,body,body_uv,body_regions,args.uv_cost_weight,np)
-    oskin_idx=skin_idx[bind]; oskin_w=skin_w[bind]; oregion=body_regions[bind]; offset=opos-body[bind]
+    bind_face,bind_bary,bind_point,oskin_idx,oskin_w,oregion=refine_bindings_to_triangles(
+        opos,bind,body,faces,skin_idx,skin_w,body_regions,np
+    )
+    offset=opos-bind_point
     okind=np.asarray([0 if int(x) in BODY_LABELS else 1 if int(x) in SHELL_LABELS else 2 for x in olab],dtype=np.uint8)
     emit("phase",phase="bind_observed_surface",progress=1.0)
 
@@ -389,7 +499,7 @@ def main() -> int:
     # preserves projection while locking all physical lengths to meters.
     body*=global_scale; soft*=global_scale; core*=global_scale; anchor*=global_scale
     radius*=global_scale; joints*=global_scale; local_offset*=global_scale; bone_length*=global_scale
-    opos*=global_scale; offset*=global_scale
+    opos*=global_scale; bind_point*=global_scale; offset*=global_scale
 
     out=Path(args.output_dir); out.mkdir(parents=True,exist_ok=True)
     np.savez_compressed(out/"physics_proxy.npz",
@@ -402,7 +512,10 @@ def main() -> int:
         joint_structural_mask=structural.astype(np.uint8),joint_region=joint_regions,joint_mass_fraction=joint_mass.astype(np.float32),
         observed_position=opos,observed_uv=ouv,observed_normal_phys=onormal.astype(np.float16),observed_semantic_label=olab,
         observed_geometry_confidence=oconf.astype(np.float16),observed_priority=priority.astype(np.float16),observed_kind=okind,
-        observed_body_bind_vertex=bind,observed_body_region=oregion,observed_skin_indices=oskin_idx,
+        observed_body_bind_vertex=bind,observed_body_bind_face=bind_face,
+        observed_body_bind_barycentric=bind_bary.astype(np.float16),
+        observed_body_bind_point=bind_point.astype(np.float32),
+        observed_body_region=oregion,observed_skin_indices=oskin_idx,
         observed_skin_weights=oskin_w.astype(np.float16),observed_rest_offset=offset.astype(np.float32))
 
     unknown=int(np.sum(body_regions==REGION_UNKNOWN)); structural_count=int(np.sum(structural))
@@ -418,6 +531,8 @@ def main() -> int:
         "mass_model":{"type":"normalized_area_times_core_radius","note":"Total mass is assigned later; tessellation density does not set physical mass."},
         "notes":[
             "MHR low-LOD envelope is the complete body proxy, including occluded/backside regions.",
+            "Observed controllers use semantic/UV-aware coarse MHR binding, then refine onto an incident MHR triangle with constrained barycentric coordinates.",
+            "Barycentric skin weights are interpolated from the bound triangle; the legacy nearest-vertex index is retained only as a coarse/debug reference.",
             "Sapiens observed controllers bind visible geometry to the MHR structure; they do not invent hidden anatomy.",
             "Surface/Soft/Core depths are dimensionless simulation priors by body region, not anatomical measurements.",
             "Facial micro/helper/twist joints are collapsed only for mechanical core anchoring; full MHR skinning remains the source.",
