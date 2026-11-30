@@ -285,7 +285,14 @@ class HumanAssetBakerWindow(QMainWindow):
         )
         self.marigold_depth = QCheckBox("Marigold Depth", self)
         self.marigold_normal = QCheckBox("Marigold Normal / Ndetail", self)
-        self.marigold_albedo = QCheckBox("Marigold Albedo", self)
+        self.albedo_provider = QComboBox(self)
+        self.albedo_provider.addItem(
+            "Auto — Sapiens2 when available, otherwise Marigold",
+            "auto",
+        )
+        self.albedo_provider.addItem("Sapiens2", "sapiens")
+        self.albedo_provider.addItem("Marigold V2", "marigold")
+        self.albedo_provider.addItem("Off", "none")
         self.video_window = QSpinBox(self)
         self.video_window.setRange(2, 64)
         self.video_window.setValue(16)
@@ -296,7 +303,7 @@ class HumanAssetBakerWindow(QMainWindow):
         render_form.addRow(self.auto_skin_maps)
         render_form.addRow(self.marigold_depth)
         render_form.addRow(self.marigold_normal)
-        render_form.addRow(self.marigold_albedo)
+        render_form.addRow("Albedo", self.albedo_provider)
         render_form.addRow("DP2 video window", self.video_window)
         render_form.addRow("DP2 video overlap", self.video_overlap)
 
@@ -364,7 +371,7 @@ class HumanAssetBakerWindow(QMainWindow):
             self.physics,
             self.marigold_depth,
             self.marigold_normal,
-            self.marigold_albedo,
+            self.albedo_provider,
             self.video_window,
             self.video_overlap,
         ):
@@ -539,12 +546,17 @@ class HumanAssetBakerWindow(QMainWindow):
         for key, enabled in (
             ("depth", self.marigold_depth.isChecked()),
             ("normal", self.marigold_normal.isChecked()),
-            ("albedo", self.marigold_albedo.isChecked()),
         ):
             spec = dict(marigold.get(key) or {})
             spec["enabled"] = enabled
             marigold[key] = spec
         job["marigold"] = marigold
+
+        appearance = dict(job.get("appearance") or {})
+        albedo = dict(appearance.get("albedo") or {})
+        albedo["provider"] = self.albedo_provider.currentData()
+        appearance["albedo"] = albedo
+        job["appearance"] = appearance
 
         video = dict(job.get("video") or {})
         video["depth_mode"] = "buffered"
