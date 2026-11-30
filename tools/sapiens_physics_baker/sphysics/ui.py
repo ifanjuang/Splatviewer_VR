@@ -293,6 +293,17 @@ class HumanAssetBakerWindow(QMainWindow):
         self.albedo_provider.addItem("Sapiens2", "sapiens")
         self.albedo_provider.addItem("Marigold V2", "marigold")
         self.albedo_provider.addItem("Off", "none")
+        self.roughness_provider = QComboBox(self)
+        self.roughness_provider.addItem(
+            "Auto — Genesis 9 when available, otherwise semantic",
+            "auto",
+        )
+        self.roughness_provider.addItem("Genesis 9 transferred", "genesis9")
+        self.roughness_provider.addItem(
+            "Sapiens semantic prior",
+            "semantic",
+        )
+        self.roughness_provider.addItem("Off", "none")
         self.video_window = QSpinBox(self)
         self.video_window.setRange(2, 64)
         self.video_window.setValue(16)
@@ -304,6 +315,7 @@ class HumanAssetBakerWindow(QMainWindow):
         render_form.addRow(self.marigold_depth)
         render_form.addRow(self.marigold_normal)
         render_form.addRow("Albedo", self.albedo_provider)
+        render_form.addRow("Roughness", self.roughness_provider)
         render_form.addRow("DP2 video window", self.video_window)
         render_form.addRow("DP2 video overlap", self.video_overlap)
 
@@ -372,6 +384,7 @@ class HumanAssetBakerWindow(QMainWindow):
             self.marigold_depth,
             self.marigold_normal,
             self.albedo_provider,
+            self.roughness_provider,
             self.video_window,
             self.video_overlap,
         ):
@@ -556,6 +569,9 @@ class HumanAssetBakerWindow(QMainWindow):
         albedo = dict(appearance.get("albedo") or {})
         albedo["provider"] = self.albedo_provider.currentData()
         appearance["albedo"] = albedo
+        roughness = dict(appearance.get("roughness") or {})
+        roughness["provider"] = self.roughness_provider.currentData()
+        appearance["roughness"] = roughness
         job["appearance"] = appearance
 
         video = dict(job.get("video") or {})
