@@ -52,6 +52,7 @@ class BatchBaker:
         self.sapiens_batch_worker = workers / "sapiens_dense_batch.py"
         self.depth_pro2_batch_worker = workers / "depth_pro2_batch.py"
         self.ml_sharp_batch_worker = workers / "ml_sharp_batch.py"
+        self.marigold_batch_worker = workers / "marigold_v2_batch.py"
         self.video_extract_worker = workers / "video_extract.py"
         self.depth_pro2_video_worker = workers / "depth_pro2_video.py"
 
@@ -697,6 +698,113 @@ class BatchBaker:
                 duration_s=duration,
             )
 
+    def _prefill_marigold(
+        self,
+        items: list[PreparedItem],
+    ) -> None:
+        self.batch_root.mkdir(parents=True, exist_ok=True)
+
+        for task_name in (
+            "marigold.depth",
+            "marigold.normal",
+            "marigold.albedo",
+        ):
+            groups = self._provider_groups(items, task_name)
+            for group_index, group in enumerate(groups):
+                pending = self._pending_group(group)
+                if not pending:
+                    continue
+
+                first_item, first_task = group[0]
+                python = first_task.argv[0]
+                repo = self._arg_value(first_task.argv, "--repo")
+                modality = self._arg_value(first_task.argv, "--modality")
+                max_side = self._arg_value(first_task.argv, "--max-side") or "1024"
+                seed = self._arg_value(first_task.argv, "--seed") or "2025"
+                checkpoint = self._arg_value(first_task.argv, "--checkpoint")
+
+                if not repo or not modality:
+                    raise RuntimeError(
+                        f"Could not derive Marigold batch args for {task_name}"
+                    )
+
+                batch_json = (
+                    self.batch_root
+                    / f"marigold_{modality}_{group_index:03d}.json"
+                )
+                batch_json.write_text(
+                    json.dumps(
+                        {
+                            "schema": "humanasset.marigold_batch.v1",
+                            "items": [
+                                {
+                                    "id": item.item_id,
+                                    "input": str(item.job.image.resolve()),
+                                    "output_dir": str(item.baker._task_dir(task)),
+                                }
+                                for item, task in pending
+                            ],
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+
+                argv = [
+                    python,
+                    str(self.marigold_batch_worker),
+                    "--repo",
+                    repo,
+                    "--modality",
+                    modality,
+                    "--batch-json",
+                    str(batch_json),
+                    "--max-side",
+                    max_side,
+                    "--seed",
+                    seed,
+                ]
+                if checkpoint:
+                    argv += ["--checkpoint", checkpoint]
+
+                emit(
+                    "batch_provider_start",
+                    task=task_name,
+                    items=len(pending),
+                    dry_run=self.dry_run,
+                )
+
+                if self.dry_run:
+                    emit(
+                        "batch_provider_dry_run",
+                        task=task_name,
+                        argv=argv,
+                    )
+                    continue
+
+                started = time.time()
+                result = run_isolated(
+                    task=f"batch.{task_name}",
+                    argv=argv,
+                    cwd=first_task.cwd,
+                    env=first_task.env,
+                )
+                if result.returncode != 0:
+                    raise RuntimeError(
+                        f"Batch provider {task_name} failed with code "
+                        f"{result.returncode}"
+                    )
+
+                duration = time.time() - started
+                self._mark_prefilled(pending, duration)
+                emit(
+                    "batch_provider_complete",
+                    task=task_name,
+                    items=len(pending),
+                    duration_s=duration,
+                )
+
     def _prefill_depth_pro2_video(
         self,
         clip: PreparedVideo,
@@ -935,6 +1043,7 @@ class BatchBaker:
         self._prefill_sapiens_dense(all_items)
         self._prefill_ml_sharp(all_items)
         self._prefill_depth_pro2_images(all_items)
+        self._prefill_marigold(all_items)
 
         results: list[dict[str, Any]] = []
         failures: list[dict[str, Any]] = []
