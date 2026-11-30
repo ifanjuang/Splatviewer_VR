@@ -53,6 +53,13 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--sapiens-albedo")
     p.add_argument("--sapiens-albedo-meta")
+    p.add_argument(
+        "--roughness-provider",
+        choices=["none", "genesis9", "semantic"],
+        default="none",
+    )
+    p.add_argument("--genesis9-roughness")
+    p.add_argument("--genesis9-roughness-meta")
     p.add_argument("--marigold-depth")
     p.add_argument("--marigold-depth-meta")
     p.add_argument("--marigold-normal")
@@ -190,6 +197,59 @@ def main() -> int:
                 )
         render_priors_meta = load_json(args.render_priors_meta)
 
+    roughness_meta: dict[str, Any] | None = None
+    roughness_source: str | None = None
+
+    if args.roughness_provider == "genesis9":
+        if not args.genesis9_roughness:
+            raise RuntimeError(
+                "Roughness provider is Genesis 9 but no "
+                "--genesis9-roughness was supplied"
+            )
+        path = Path(args.genesis9_roughness)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        roughness = np.asarray(np.load(path), dtype=np.float32)
+        if roughness.ndim > 2 and roughness.shape[-1] == 1:
+            roughness = roughness[..., 0]
+        if roughness.ndim != 2:
+            raise RuntimeError(
+                f"Genesis 9 roughness must be a scalar raster [H,W], got "
+                f"{roughness.shape}"
+            )
+        if not np.isfinite(roughness).all():
+            raise RuntimeError("Genesis 9 roughness contains non-finite values")
+        roughness = np.clip(roughness, 0.0, 1.0)
+        arrays.append(("render.roughness", normalized_array(roughness, np)))
+        roughness_meta = load_json(args.genesis9_roughness_meta) or {}
+        roughness_source = "genesis9_transferred"
+
+    elif args.roughness_provider == "semantic":
+        if not args.render_priors:
+            raise RuntimeError(
+                "Semantic Roughness requires --render-priors"
+            )
+        render_archive = np.load(Path(args.render_priors))
+        if "roughness_semantic" not in render_archive:
+            raise RuntimeError(
+                "Render priors do not contain roughness_semantic"
+            )
+        roughness = np.asarray(
+            render_archive["roughness_semantic"],
+            dtype=np.float32,
+        )
+        roughness = np.clip(roughness, 0.0, 1.0)
+        arrays.append(("render.roughness", normalized_array(roughness, np)))
+        roughness_meta = {
+            "source": "Sapiens2 segmentation semantic prior",
+            "measured": False,
+            "note": (
+                "Fallback only; replace with Genesis 9 transferred roughness "
+                "when canonical bridge data is available."
+            ),
+        }
+        roughness_source = "sapiens_semantic_prior"
+
     albedo_meta: dict[str, Any] | None = None
     albedo_source: str | None = None
 
@@ -303,6 +363,16 @@ def main() -> int:
                     "public checkpoint availability is tracked separately."
                 ),
             },
+            "roughness": {
+                "provider": roughness_source,
+                "chunk": "render.roughness" if roughness_source else None,
+                "metadata": roughness_meta,
+                "contract": (
+                    "linear Unreal-style roughness scalar in [0,1]; "
+                    "Genesis 9 values must be normalized during transfer and "
+                    "must not be copied blindly from multi-lobe Iray controls"
+                ),
+            },
             "render_mode_default": "unlit_source",
             "render_layer_contract": {
                 "unlit_source": {
@@ -311,6 +381,7 @@ def main() -> int:
                         "render.sss_mask",
                         "render.specular_ue",
                         "render.albedo",
+                        "render.roughness",
                         "marigold.normal",
                     ],
                 },
@@ -321,12 +392,16 @@ def main() -> int:
                         "render.albedo when present; provider provenance is stored "
                         "in manifest.albedo"
                     ),
+                    "roughness": (
+                        "render.roughness when present; provider provenance "
+                        "is stored in manifest.roughness"
+                    ),
                     "detail_normal": (
                         "marigold.normal when present; never replaces Physics Nphys"
                     ),
                     "note": (
-                        "Roughness remains an independent render layer. "
-                        "Specular controls dielectric F0/IOR strength, not highlight width."
+                        "Specular controls dielectric F0/IOR strength; "
+                        "Roughness controls highlight width."
                     ),
                 },
             },
