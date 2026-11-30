@@ -30,6 +30,19 @@ class Job:
         return str(self.raw.get("device", "cuda:0"))
 
     @property
+    def physics_enabled(self) -> bool:
+        physics = self.raw.get("physics")
+        if isinstance(physics, dict):
+            return bool(physics.get("enabled", False))
+        if physics is None:
+            return False
+        return bool(physics)
+
+    @property
+    def appearance(self) -> dict[str, Any]:
+        return dict(self.raw.get("appearance") or {})
+
+    @property
     def sapiens(self) -> dict[str, Any]:
         return dict(self.raw.get("sapiens") or {})
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import struct
 import time
@@ -51,6 +52,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--alignment-meta", required=True)
     p.add_argument("--source-image", required=True)
     p.add_argument("--source-sha256", required=True)
+    p.add_argument("--appearance-asset", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--no-surface-semantics", action="store_true")
     return p.parse_args()
@@ -107,6 +109,17 @@ def load_json(path: str | Path) -> dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def collect(prefix: str, archive, names: list[str], np):
     result = []
     for name in names:
@@ -139,6 +152,10 @@ def main() -> int:
     alignment_meta = load_json(args.alignment_meta)
 
     source_image = Path(args.source_image).resolve()
+    appearance_asset = Path(args.appearance_asset).resolve()
+    if not appearance_asset.is_file():
+        raise FileNotFoundError(f"Appearance asset not found: {appearance_asset}")
+    appearance_sha256 = sha256_file(appearance_asset)
     out_dir = Path(args.output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "asset.sphys"
@@ -181,6 +198,11 @@ def main() -> int:
                 "image_path": str(source_image),
                 "image_suffix": source_image.suffix.lower(),
                 "sha256": args.source_sha256,
+            },
+            "appearance": {
+                "path": str(appearance_asset),
+                "sha256": appearance_sha256,
+                "schema": "humanasset.appearance.v1",
             },
             "chunks": chunks,
             "metadata": {

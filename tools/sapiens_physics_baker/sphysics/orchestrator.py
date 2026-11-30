@@ -51,6 +51,7 @@ class Baker:
         self.geometry_alignment_worker_script = workers / "geometry_alignment.py"
         self.physics_proxy_worker_script = workers / "physics_proxy.py"
         self.marigold_worker_script = workers / "marigold_v2.py"
+        self.appearance_pack_worker_script = workers / "appearance_pack.py"
         self.runtime_pack_worker_script = workers / "runtime_pack.py"
 
         self.manifest: dict[str, Any] = {
@@ -78,11 +79,36 @@ class Baker:
         pointmap = by_name.get("sapiens.pointmap")
         normal = by_name.get("sapiens.normal")
 
-        pose_tasks = self._build_sapiens_pose_task(seg)
-        pose = pose_tasks[0] if pose_tasks else None
-
         fusion_tasks = self._build_surface_fusion_task(seg, matting, pointmap, normal)
         fusion = fusion_tasks[0] if fusion_tasks else None
+
+        marigold_tasks: list[Task] = []
+        marigold_by_name: dict[str, Task] = {}
+        for modality in ("depth", "normal", "albedo"):
+            built = self._build_marigold_task(modality)
+            marigold_tasks.extend(built)
+            for task in built:
+                marigold_by_name[task.name] = task
+
+        appearance_tasks = self._build_appearance_pack_task(
+            fusion,
+            marigold_by_name.get("marigold.depth"),
+            marigold_by_name.get("marigold.normal"),
+            marigold_by_name.get("marigold.albedo"),
+        )
+        appearance = appearance_tasks[0] if appearance_tasks else None
+
+        tasks: list[Task] = []
+        tasks.extend(dense)
+        tasks.extend(fusion_tasks)
+        tasks.extend(marigold_tasks)
+        tasks.extend(appearance_tasks)
+
+        if not self.job.physics_enabled:
+            return tasks
+
+        pose_tasks = self._build_sapiens_pose_task(seg)
+        pose = pose_tasks[0] if pose_tasks else None
 
         sam_tasks = self._build_sam3d_task(seg)
         sam = sam_tasks[0] if sam_tasks else None
@@ -96,21 +122,18 @@ class Baker:
         physics_tasks = self._build_physics_proxy_task(fusion, refine, alignment)
         physics = physics_tasks[0] if physics_tasks else None
 
-        marigold_tasks: list[Task] = []
-        for modality in ("depth", "normal", "albedo"):
-            marigold_tasks.extend(self._build_marigold_task(modality))
+        runtime_tasks = self._build_runtime_pack_task(
+            fusion,
+            alignment,
+            physics,
+            appearance,
+        )
 
-        runtime_tasks = self._build_runtime_pack_task(fusion, alignment, physics)
-
-        tasks: list[Task] = []
-        tasks.extend(dense)
         tasks.extend(pose_tasks)
-        tasks.extend(fusion_tasks)
         tasks.extend(sam_tasks)
         tasks.extend(refine_tasks)
         tasks.extend(alignment_tasks)
         tasks.extend(physics_tasks)
-        tasks.extend(marigold_tasks)
         tasks.extend(runtime_tasks)
         return tasks
 
@@ -587,20 +610,97 @@ class Baker:
             },
         )]
 
+    def _build_appearance_pack_task(
+        self,
+        fusion: Task | None,
+        marigold_depth: Task | None,
+        marigold_normal: Task | None,
+        marigold_albedo: Task | None,
+    ) -> list[Task]:
+        spec = self.job.raw.get("appearance_pack") or {}
+        if spec.get("enabled", True) is False:
+            return []
+        if fusion is None:
+            emit(
+                "task_unavailable",
+                task="appearance.pack",
+                reason="requires fusion.surface",
+            )
+            return []
+
+        runtime = spec.get("runtime") or self.job.sapiens.get("runtime") or {}
+        python = str(runtime.get("python") or sys.executable)
+
+        argv = [
+            python,
+            str(self.appearance_pack_worker_script),
+            "--surface", str(self._task_dir(fusion) / "surface_mesh.npz"),
+            "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
+            "--source-image", str(self.job.image.resolve()),
+            "--source-sha256", self.source_sha,
+            "--appearance-asset", str(self._task_dir(appearance) / "asset.sapp"),
+            "--output-dir", "__TASK_OUTPUT__",
+        ]
+
+        dependencies: dict[str, str] = {
+            "surface": self._task_key(fusion),
+        }
+
+        if marigold_depth is not None:
+            argv += [
+                "--marigold-depth",
+                str(self._task_dir(marigold_depth) / "depth.npy"),
+                "--marigold-depth-meta",
+                str(self._task_dir(marigold_depth) / "meta.json"),
+            ]
+            dependencies["marigold_depth"] = self._task_key(marigold_depth)
+
+        if marigold_normal is not None:
+            argv += [
+                "--marigold-normal",
+                str(self._task_dir(marigold_normal) / "normal.npy"),
+                "--marigold-normal-meta",
+                str(self._task_dir(marigold_normal) / "meta.json"),
+            ]
+            dependencies["marigold_normal"] = self._task_key(marigold_normal)
+
+        if marigold_albedo is not None:
+            argv += [
+                "--marigold-albedo",
+                str(self._task_dir(marigold_albedo) / "albedo.npy"),
+                "--marigold-albedo-meta",
+                str(self._task_dir(marigold_albedo) / "meta.json"),
+            ]
+            dependencies["marigold_albedo"] = self._task_key(marigold_albedo)
+
+        return [Task(
+            name="appearance.pack",
+            argv=argv,
+            cwd=str(runtime.get("cwd")) if runtime.get("cwd") else None,
+            env={str(k): str(v) for k, v in (runtime.get("env") or {}).items()},
+            outputs=["asset.sapp", "appearance_manifest.json"],
+            signature={
+                "provider": "human_asset_baker",
+                "worker": "appearance_pack.v1",
+                "dependencies": dependencies,
+            },
+        )]
+
     def _build_runtime_pack_task(
         self,
         fusion: Task | None,
         alignment: Task | None,
         physics: Task | None,
+        appearance: Task | None,
     ) -> list[Task]:
         spec = self.job.raw.get("runtime_pack") or {}
         if spec.get("enabled", True) is False:
             return []
-        if fusion is None or alignment is None or physics is None:
+        if fusion is None or alignment is None or physics is None or appearance is None:
             emit(
                 "task_unavailable",
                 task="runtime.pack",
-                reason="requires fusion.surface, fusion.geometry_alignment and physics.proxy",
+                reason="requires appearance.pack, fusion.surface, fusion.geometry_alignment and physics.proxy",
             )
             return []
 
@@ -635,6 +735,7 @@ class Baker:
                 "surface_cache_key": self._task_key(fusion),
                 "alignment_cache_key": self._task_key(alignment),
                 "physics_cache_key": self._task_key(physics),
+                "appearance_cache_key": self._task_key(appearance),
                 "include_surface_semantics": bool(spec.get("include_surface_semantics", True)),
             },
         )]
@@ -688,19 +789,35 @@ class Baker:
             image=str(self.job.image),
             task_count=len(tasks),
             dry_run=self.dry_run,
+            physics_enabled=self.job.physics_enabled,
         )
 
-        runtime_task: Task | None = None
+        appearance_task: Task | None = None
+        physics_pack_task: Task | None = None
+
         for index, task in enumerate(tasks):
             emit("task_plan", task=task.name, index=index, total=len(tasks))
             self._run_task(task)
-            if task.name == "runtime.pack":
-                runtime_task = task
+            if task.name == "appearance.pack":
+                appearance_task = task
+            elif task.name == "runtime.pack":
+                physics_pack_task = task
 
-        if runtime_task is not None:
-            runtime_path = self._task_dir(runtime_task) / "asset.sphys"
-            if self.dry_run or runtime_path.is_file():
-                self.manifest["runtime_asset"] = str(runtime_path)
+        if appearance_task is not None:
+            appearance_path = self._task_dir(appearance_task) / "asset.sapp"
+            if self.dry_run or appearance_path.is_file():
+                self.manifest["appearance_asset"] = str(appearance_path)
+
+        if physics_pack_task is not None:
+            physics_path = self._task_dir(physics_pack_task) / "asset.sphys"
+            if self.dry_run or physics_path.is_file():
+                self.manifest["physics_asset"] = str(physics_path)
+
+        # Transitional alias for existing UE bridge code.
+        self.manifest["runtime_asset"] = (
+            self.manifest.get("physics_asset")
+            or self.manifest.get("appearance_asset")
+        )
 
         manifest_path = self.root / "manifest.json"
         manifest_path.write_text(
@@ -710,6 +827,8 @@ class Baker:
         emit(
             "job_complete",
             manifest=str(manifest_path),
+            appearance_asset=self.manifest.get("appearance_asset"),
+            physics_asset=self.manifest.get("physics_asset"),
             runtime_asset=self.manifest.get("runtime_asset"),
         )
         return self.manifest

@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import struct
+import time
+from pathlib import Path
+from typing import Any
+
+MAGIC = b"SAPP0001"
+FORMAT_VERSION = 1
+ENDIAN_MARKER = 0x01020304
+HEADER_SIZE = 64
+ALIGNMENT = 64
+HEADER_STRUCT = struct.Struct("<8sIIQQQQ16s")
+
+SURFACE_ARRAYS = [
+    "vertices",
+    "faces",
+    "uv_source_top_left",
+    "normal_phys",
+    "normal_geom",
+    "normal_sapiens",
+    "normal_agreement",
+    "geometry_confidence",
+    "semantic_label",
+    "semantic_entropy",
+    "alpha",
+    "source_grid_xy",
+]
+
+
+def parse_args() -> argparse.Namespace:
+    p = argparse.ArgumentParser()
+    p.add_argument("--surface", required=True)
+    p.add_argument("--surface-meta", required=True)
+    p.add_argument("--source-image", required=True)
+    p.add_argument("--source-sha256", required=True)
+    p.add_argument("--output-dir", required=True)
+    p.add_argument("--marigold-depth")
+    p.add_argument("--marigold-depth-meta")
+    p.add_argument("--marigold-normal")
+    p.add_argument("--marigold-normal-meta")
+    p.add_argument("--marigold-albedo")
+    p.add_argument("--marigold-albedo-meta")
+    return p.parse_args()
+
+
+def align_up(value: int) -> int:
+    return (value + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
+
+
+def normalized_array(array, np):
+    arr = np.asarray(array)
+    if arr.dtype == np.bool_:
+        arr = arr.astype(np.uint8)
+    elif arr.dtype.kind == "f":
+        arr = arr.astype(np.float16 if arr.dtype.itemsize <= 2 else np.float32, copy=False)
+    elif arr.dtype.kind == "i":
+        if arr.size and (int(arr.min()) < -(2**31) or int(arr.max()) > 2**31 - 1):
+            raise OverflowError("Integer appearance array exceeds int32")
+        arr = arr.astype(np.int32, copy=False)
+    elif arr.dtype.kind == "u":
+        if arr.dtype.itemsize == 1:
+            arr = arr.astype(np.uint8, copy=False)
+        else:
+            if arr.size and int(arr.max()) > 2**31 - 1:
+                raise OverflowError("Unsigned appearance array exceeds int32")
+            arr = arr.astype(np.int32, copy=False)
+    else:
+        raise TypeError(f"Unsupported appearance dtype: {arr.dtype}")
+
+    return np.ascontiguousarray(arr.astype(arr.dtype.newbyteorder("<"), copy=False))
+
+
+def dtype_code(dtype, np) -> str:
+    dt = np.dtype(dtype)
+    if dt.kind == "f" and dt.itemsize == 2:
+        return "f16"
+    if dt.kind == "f" and dt.itemsize == 4:
+        return "f32"
+    if dt.kind == "i" and dt.itemsize == 4:
+        return "i32"
+    if dt.kind == "u" and dt.itemsize == 1:
+        return "u8"
+    raise TypeError(f"Unsupported normalized dtype: {dt}")
+
+
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while True:
+            chunk = f.read(8 * 1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_json(path: str | None) -> dict[str, Any] | None:
+    if not path:
+        return None
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def main() -> int:
+    args = parse_args()
+    import numpy as np
+
+    surface = np.load(args.surface)
+    arrays: list[tuple[str, Any]] = []
+    for name in SURFACE_ARRAYS:
+        if name in surface:
+            arrays.append((f"surface.{name}", normalized_array(surface[name], np)))
+
+    marigold_meta: dict[str, Any] = {}
+
+    optional = [
+        ("depth", args.marigold_depth, args.marigold_depth_meta),
+        ("normal", args.marigold_normal, args.marigold_normal_meta),
+        ("albedo", args.marigold_albedo, args.marigold_albedo_meta),
+    ]
+    for modality, path_value, meta_value in optional:
+        if not path_value:
+            continue
+        path = Path(path_value)
+        if not path.is_file():
+            raise FileNotFoundError(path)
+        arr = normalized_array(np.load(path), np)
+        arrays.append((f"marigold.{modality}", arr))
+        meta = load_json(meta_value)
+        if meta is not None:
+            marigold_meta[modality] = meta
+
+    surface_meta = json.loads(Path(args.surface_meta).read_text(encoding="utf-8"))
+    source_image = Path(args.source_image).resolve()
+
+    out_dir = Path(args.output_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "asset.sapp"
+
+    chunks = []
+    with out_path.open("wb+") as f:
+        f.write(b"\0" * HEADER_SIZE)
+
+        for name, arr in arrays:
+            aligned = align_up(f.tell())
+            if aligned > f.tell():
+                f.write(b"\0" * (aligned - f.tell()))
+
+            offset = f.tell()
+            raw = arr.tobytes(order="C")
+            f.write(raw)
+            chunks.append({
+                "name": name,
+                "dtype": dtype_code(arr.dtype, np),
+                "shape": [int(v) for v in arr.shape],
+                "offset": int(offset),
+                "nbytes": int(len(raw)),
+                "alignment": ALIGNMENT,
+            })
+
+        manifest_offset = align_up(f.tell())
+        if manifest_offset > f.tell():
+            f.write(b"\0" * (manifest_offset - f.tell()))
+
+        manifest = {
+            "schema": "humanasset.appearance.v1",
+            "format_version": FORMAT_VERSION,
+            "endianness": "little",
+            "units": {
+                "length": "Sapiens camera-space output units",
+                "uv": "normalized_top_left",
+            },
+            "source": {
+                "image_path": str(source_image),
+                "image_suffix": source_image.suffix.lower(),
+                "sha256": args.source_sha256,
+            },
+            "chunks": chunks,
+            "surface_metadata": surface_meta,
+            "marigold": marigold_meta,
+            "physics_required": False,
+            "created_unix": time.time(),
+        }
+
+        manifest_bytes = json.dumps(
+            manifest,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        f.write(manifest_bytes)
+        file_size = f.tell()
+
+        header = HEADER_STRUCT.pack(
+            MAGIC,
+            FORMAT_VERSION,
+            ENDIAN_MARKER,
+            int(file_size),
+            int(manifest_offset),
+            int(len(manifest_bytes)),
+            HEADER_SIZE,
+            b"\0" * 16,
+        )
+        f.seek(0)
+        f.write(header)
+
+    appearance_sha = file_sha256(out_path)
+    pretty = dict(manifest)
+    pretty["asset"] = {
+        "path": str(out_path),
+        "sha256": appearance_sha,
+        "file_size": int(file_size),
+        "manifest_offset": int(manifest_offset),
+        "manifest_size": int(len(manifest_bytes)),
+    }
+    (out_dir / "appearance_manifest.json").write_text(
+        json.dumps(pretty, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+    print(
+        "SPHYSICS_EVENT="
+        + json.dumps(
+            {
+                "event": "appearance_pack_complete",
+                "time": time.time(),
+                "asset": str(out_path),
+                "sha256": appearance_sha,
+                "chunks": len(chunks),
+                "bytes": int(file_size),
+            },
+            separators=(",", ":"),
+        ),
+        flush=True,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

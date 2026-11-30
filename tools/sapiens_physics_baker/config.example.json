@@ -43,8 +43,8 @@
     "foreground_prob_threshold": 0.2,
     "alpha_threshold": 0.05,
     "semantic_cut_confidence": 0.7,
-    "edge_multiplier": 8.0,
-    "normal_cut_degrees": 80.0
+    "edge_multiplier": 8,
+    "normal_cut_degrees": 80
   },
   "sam3d_body": {
     "enabled": true,
@@ -104,5 +104,11 @@
     "albedo": {
       "enabled": false
     }
+  },
+  "physics": {
+    "enabled": false
+  },
+  "appearance_pack": {
+    "enabled": true
   }
 }

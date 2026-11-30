@@ -9,8 +9,8 @@ from .orchestrator import Baker
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Sapiens Physics Baker orchestrator")
-    parser.add_argument("job", help="Path to a sphysics.job.v1 JSON file")
+    parser = argparse.ArgumentParser(description="Human Asset Baker orchestrator")
+    parser.add_argument("job", help="Path to a Human Asset Baker job JSON file")
     parser.add_argument("--dry-run", action="store_true", help="Build and print the task plan without launching workers")
     args = parser.parse_args(argv)
 
