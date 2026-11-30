@@ -1,4 +1,4 @@
-# ADR-001 — Appearance first, optional Physics, batch and video
+# ADR-001 — Observation first, optional Physics, batch and video
 
 Status: Accepted  
 Date: 2026-11-30  
@@ -6,252 +6,359 @@ Branch: dev/sapiens-physics-baker
 
 ## Context
 
-The first implementation path chained human reconstruction and physics into one bake. This made a failed or mediocre visible reconstruction expensive: SAM 3D Body, MHR fitting, alignment and the physical proxy could be computed even though the Pointmap, matte, normals or visible surface should first have been inspected and adjusted.
+The baker must preserve the visual reconstruction produced from the source image while allowing a separate structural human model to be inferred for scale and Physics.
 
-The product also needs to support non-physical uses:
-- a high-quality reconstructed human surface for UE rendering;
-- relighting / PBR appearance;
-- batch conversion of many still images;
-- video input when no anatomical physics is requested.
+The visible reconstruction and the structural body are not the same object:
+
+- the **Observed Visual** representation must remain faithful to the image;
+- the **Structural Body** may infer hidden or out-of-frame anatomy;
+- Physics is optional and must never be required to obtain a valid visual asset.
+
+The product must also support:
+- still images;
+- image/folder batches;
+- video Appearance without Physics;
+- Unlit photo-fidelity rendering;
+- optional relight/PBR rendering;
+- optional full-body structural completion.
 
 ## Decision
 
-The baker is split into two independently useful stages.
+The canonical pipeline is:
 
-### Stage A — Surface & Appearance
+    SOURCE
+      |
+      +--> OBSERVED VISUAL GEOMETRY
+      |      - Sapiens Pointmap
+      |        OR
+      |      - ml-sharp Gaussian Splats
+      |
+      +--> HUMAN OBSERVATIONS
+             - Sapiens Matting
+             - Sapiens Segmentation
+             - Sapiens Normal
+             - Sapiens Pose only when needed
 
-Stage A is the default product and must be valid without Physics.
+      +--> optional Depth Pro 2 metric/depth expert
 
-Required Sapiens2 observations:
-- Pointmap XYZ;
-- Human Matting;
-- Surface Normal;
-- Body-part Segmentation.
+                    |
+                    v
+              SCALE / CAMERA
+                    |
+              SCALE LOCKED
+                    |
+          +---------+----------+
+          |                    |
+          v                    v
+    VISUAL APPEARANCE     STRUCTURAL BODY
+    source-faithful       SAM 3D Body -> MHR
+          |                    |
+          +---------+----------+
+                    |
+          MHR CORRESPONDENCE
+                    |
+                    v
+              PHYSICS optional
 
-Optional Marigold V2 providers:
-- Depth;
-- Normal;
-- Albedo.
+## Geometry engines
 
-Stage A produces a visible, inspectable asset containing at minimum:
-- organized visible geometry / mesh;
+The normal UI exposes exactly two primary visual geometry engines:
+
+    Geometry
+    [ Sapiens | ml-sharp ]
+
+Depth Pro 2 is an independent optional enhancement:
+
+    [ ] Depth Pro 2
+
+Therefore the four meaningful combinations are:
+- Sapiens;
+- Sapiens + Depth Pro 2;
+- ml-sharp;
+- ml-sharp + Depth Pro 2.
+
+### Sapiens mode
+
+Native representation:
+- Pointmap XYZ raster;
 - source-image UV;
-- alpha / matte;
-- macro physical/geometric normal;
-- optional detail normal;
-- segmentation and confidence;
-- original RGB reference and/or optional Marigold albedo;
-- provenance and cache signatures.
+- triangulated observed surface when needed.
 
-The user must be able to preview this result before any anatomy/physics computation.
+Human observations may also use:
+- Matting;
+- Segmentation;
+- Normal;
+- Pose on demand.
 
-Stage A supports:
-- still image;
-- image batch;
-- folder batch;
-- video / frame sequence.
+### ml-sharp mode
 
-### Stage B — Human Physics
+Native representation:
+- Gaussian Splats;
+- original SH/color appearance.
 
-Stage B is optional.
+Do not force ml-sharp into a permanent mesh representation. Generate a canonical observed surface/depth representation only when scale, correspondence or Physics requires it.
 
-It is allowed only after a compatible Stage-A asset exists.
+### Depth Pro 2
 
-Stage B adds:
-- Sapiens2 Pose 308;
-- SAM 3D Body as MHR initializer;
-- MHR refinement;
-- MHR-to-Sapiens alignment;
-- complete body envelope;
-- articulated skeleton;
-- Surface / Soft / Core proxy;
-- observed controller bindings;
-- physical constraints and later XPBD runtime data.
+Depth Pro 2 is not a third primary geometry engine. It is a metric/depth expert used for:
+- metric depth;
+- camera/focal information;
+- macro-geometry validation/refinement;
+- scale validation;
+- video temporal depth.
 
-Stage B initially supports still-image assets only.
+Its output must not silently overwrite the primary visual representation.
 
-A Physics asset must record the exact Appearance asset hash it was built from. If geometry-affecting Appearance settings change, the old Physics asset is stale and must not silently attach to the new surface.
+## No application-level crop
+
+The baker does not crop the person before reconstruction.
+
+The source image/frame remains the reference coordinate space.
+
+Providers may internally resize/pad according to their official preprocessing, but every output must retain enough metadata to map back to source coordinates.
+
+The system must work with:
+- full body;
+- partial body;
+- portrait/bust;
+- occluded body;
+- out-of-frame limbs.
+
+## Stage A — Visual Appearance
+
+Stage A is a first-class product and must be usable without Physics.
+
+It contains or references:
+
+### Geometry
+- native visual geometry;
+- optional canonical observed surface;
+- source UV / camera mapping;
+- metric scale provenance;
+- geometry confidence.
+
+### Appearance
+- original source appearance for Unlit;
+- optional Albedo for relighting/PBR;
+- observed/inferred appearance masks;
+- appearance confidence.
+
+### Normals
+Keep separate:
+- `Ngeom`: derived from geometry;
+- `Nsapiens`: raw Sapiens normal observation when available;
+- `Nphys`: stable macro normal for contact/physics;
+- `Ndetail`: render-detail normal.
+
+Never replace one permanently with another.
+
+### Semantics
+- matte/alpha;
+- body-part segmentation;
+- confidence/entropy;
+- observed/inferred/out-of-frame state where available.
+
+## Rendering modes
+
+### Photo / Unlit — default
+
+This is the visual ground-truth mode.
+
+For Sapiens:
+- Pointmap/mesh geometry;
+- source RGB via source UV;
+- no relighting required.
+
+For ml-sharp:
+- native Gaussian appearance;
+- no PBR conversion required.
+
+Albedo is not used by default in Unlit.
+
+### Relight / PBR — optional
+
+May use precomputed:
+- Albedo;
+- Ndetail;
+- Roughness;
+- Specular/F0;
+- SSS;
+- Thickness;
+- AO.
+
+These maps are alternate render layers. They do not overwrite source appearance.
+
+Switching render mode in UE must never trigger ML inference.
+
+## Albedo and unseen regions
+
+Albedo estimation applies to observed pixels/surface.
+
+Structural completion of an unseen body region does not reveal the true unseen texture.
+
+Therefore distinguish:
+
+    [x] Complete body for Physics
+    [ ] Complete unseen appearance for Rendering
+
+The first is structural.
+The second is a separate visual-completion problem.
+
+Marigold Albedo must never be presented as ground-truth appearance for unseen body regions.
+
+## Stage B — Structural Body and Physics
+
+Physics is optional.
+
+Structural fitting may be invoked earlier for scale if a partial body requires it, but it remains logically separate from the observed visual asset.
+
+Recommended structural path:
+
+    Sapiens Pose if needed
+      -> SAM 3D Body
+      -> MHR
+      -> MHR correspondence raster
+      -> Physics proxy
+
+MHR is the structural representation:
+- complete or partial inferred body;
+- skeleton;
+- skinning;
+- body topology;
+- hidden/out-of-frame completion.
+
+The MHR body must not replace or reshape clearly observed visual geometry.
+
+## MHR correspondence
+
+The preferred dense body correspondence is generated from the fitted MHR itself.
+
+For each visible source location / observed surface sample, record where possible:
+- projected MHR triangle;
+- barycentric coordinates;
+- body region;
+- MHR skin weights;
+- structural bone influences;
+- confidence;
+- visibility/occlusion state.
+
+This provides a direct bridge:
+
+    observed visual surface
+       <-> fitted MHR
+       <-> skeleton / skin weights
+       <-> Physics
+
+External DensePose may remain an optional validation provider, not a core dependency.
+
+## Partial-body rule
+
+A partial source image is valid.
+
+Example:
+
+    head      OBSERVED
+    torso     OBSERVED
+    pelvis    INFERRED
+    legs      INFERRED
+    feet      INFERRED
+
+The visual renderer uses observed geometry where available.
+
+MHR may infer the missing body for:
+- scale solving;
+- skeleton completion;
+- Physics.
+
+The inferred body does not automatically become visible.
+
+Physics may later expose two extents:
+
+    Observed + structural support
+    Full inferred body
+
+This prevents invisible inferred limbs from creating unwanted collisions in portrait/bust use cases.
 
 ## Asset split
 
-The runtime format will be split conceptually into:
+Visual asset:
 
-    <name>.sapp     Surface / Appearance package
-    <name>.sphys    Optional Physics package
+    <name>.sapp
 
-Physics references the Appearance package by schema + SHA256.
+Physics asset:
 
-The current monolithic .sphys implementation is transitional and will be refactored rather than extended as the final public contract.
+    <name>.sphys
 
-For video, the preferred resumable layout is directory-based:
+Physics references:
+- exact Appearance SHA256;
+- exact scale/provenance hash.
 
-    <clip>.appearance/
-      manifest.json
-      frames/
-        000000.sapp
-        000001.sapp
-        ...
-      previews/
-        appearance_preview.mp4
+If geometry or scale changes, Physics becomes stale.
 
-A later streaming container may be added, but per-frame packages are preferable during development because they support resume, selective rebuild and diagnostics.
-
-## Validation checkpoint
-
-Normal workflow:
-
-    Input
-      -> Stage A inference
-      -> Stage A fusion
-      -> Appearance package
-      -> Preview / diagnostics
-      -> optional user fine-tuning
-      -> Appearance accepted
-      -> optional Stage B Physics
-
-The UI must never imply that Physics is required for a valid result.
-
-## Advanced configuration
-
-Default UI exposes only stable high-level choices:
-- quality preset;
-- Sapiens model/preset;
-- Marigold Depth on/off;
-- Marigold Normal on/off;
-- Marigold Albedo on/off;
-- Physics on/off for still images.
-
-Advanced settings expose task-specific parameters:
-- Pointmap and mesh discontinuity thresholds;
-- matte/foreground thresholds;
-- normal fusion and filtering;
-- semantic topology cuts;
-- confidence weights;
-- Marigold resolution, seed and contribution;
-- mesh simplification / hole policy;
-- Stage-B fitting and proxy parameters.
-
-Settings are dependency-aware. Changing a post-fusion threshold must not rerun a neural network. Changing only Marigold Albedo must not rerun Sapiens Pointmap.
-
-## Video semantics
-
-Video input is Stage-A only in the first implementation.
-
-A video is demuxed to a deterministic frame sequence. Models are loaded once per task and process all selected frames before that worker exits.
-
-Important: "video support" does not mean that the public Sapiens2 or Marigold V2 checkpoints are temporally recurrent.
-
-The public Sapiens2 inference tooling operates on images / image directories. It can therefore process extracted video frames efficiently, but the dense heads are still evaluated frame by frame.
-
-The public Marigold V2 inference tooling also operates on image folders and outputs one depth/normal/albedo prediction per image. It has no published temporal state in this inference path.
-
-Therefore Stage-A video requires an explicit temporal-consistency layer owned by this project.
-
-## Temporal consistency requirements
-
-Raw per-frame predictions are preserved in cache. Temporal stabilization is a separate derived stage so it can be tuned without rerunning the large models.
-
-At minimum the temporal stage should handle:
-
-### Matte / segmentation
-- flow-guided propagation;
-- confidence-weighted temporal blending;
-- disocclusion reset;
-- edge preservation.
-
-### Pointmap
-- per-frame camera/scale consistency checks;
-- robust alignment to neighboring/reference frames;
-- flow-guided correspondence where valid;
-- no blending across occlusion or semantic boundaries.
-
-### Normals
-- warp previous normal into the current frame;
-- confidence-weighted blend;
-- renormalize;
-- preserve strong geometric discontinuities.
-
-### Marigold Depth
-Marigold V2 depth is affine-invariant independently per image. Temporal smoothing of raw values is invalid.
-
-For frame t:
-
-    D_aligned_t = a_t * D_marigold_t + b_t
-
-a_t and b_t must first be estimated against Sapiens Pointmap / temporally trusted geometry before any temporal detail filtering.
-
-### Marigold Normal
-May be used as an optional detail expert after motion compensation and consistency checks.
-
-### Marigold Albedo
-Requires temporal color/exposure stabilization before use as a video BaseColor sequence.
-
-A fixed Marigold seed improves reproducibility for the same frame but is not a temporal-consistency mechanism.
-
-## Topology caveat for video
-
-Stage-A video does not initially guarantee one persistent deforming mesh topology across the whole clip.
-
-Each frame can contain:
-- silhouette changes;
-- occlusions/disocclusions;
-- semantic topology cuts;
-- different visible Pointmap samples.
-
-The first video target is therefore a temporally stabilized appearance/geometry sequence.
-
-Persistent vertex correspondence / 4D topology is a separate future stage and must not be implied by simple frame processing.
+Render textures/maps may be external files referenced and hashed by the .sapp manifest rather than embedded into one large binary.
 
 ## Batch scheduling
 
-For multiple still images or video frames, do not launch one heavyweight model process per input.
+Heavy providers are scheduled provider-major when possible.
 
-Preferred scheduler:
+Example:
 
     load Sapiens Seg once
-      -> process all pending inputs
-      -> exit
+      -> all pending images
+      -> unload
+
     load Sapiens Matting once
-      -> process all pending inputs
-      -> exit
-    load Sapiens Pointmap once
-      -> process all pending inputs
-      -> exit
-    load Sapiens Normal once
-      -> process all pending inputs
-      -> exit
-    optional Marigold modality once
-      -> process all pending inputs
-      -> exit
+      -> all pending images
+      -> unload
 
-This keeps the strict model unload boundary while avoiding repeated multi-GB checkpoint loads.
+    load selected geometry provider
+      -> all compatible pending inputs
+      -> unload
 
-Post-processing remains per asset and may be parallelized on CPU where safe.
+    optional Depth Pro 2
+      -> all compatible pending inputs
+      -> unload
+
+    optional Marigold modality
+      -> all pending inputs
+      -> unload
+
+Per-asset fusion/packing remains cache-aware.
+
+## Video
+
+Video is Appearance-only initially.
+
+Recommended HQ video path:
+
+    source video
+      -> Depth Pro 2 video depth
+      -> Sapiens matte/seg/normal
+      -> optional Sapiens Pointmap
+      -> temporal stabilization
+      -> per-frame Appearance sequence
+
+Important:
+- Sapiens dense heads remain frame-based;
+- Marigold inference remains frame-based;
+- Depth Pro 2 provides the preferred temporally coherent metric depth;
+- ml-sharp-per-frame is experimental until temporal GS consistency is solved;
+- no persistent 4D topology is implied by simple per-frame reconstruction.
 
 ## Consequences
 
 Positive:
-- visible reconstruction can be validated before expensive structural work;
-- Appearance-only becomes a first-class product;
-- Physics is truly optional;
-- video fits naturally into Stage A;
-- batch execution becomes much more efficient;
-- Advanced tuning can reuse raw inference cache;
-- UE can consume Appearance without any MHR/physics dependency.
+- photo fidelity remains the primary visual truth;
+- partial-body images are valid;
+- Physics can use a complete inferred body without replacing visible geometry;
+- scale can be solved before Physics;
+- Unlit/PBR are runtime choices, not separate bakes;
+- Sapiens and ml-sharp can coexist behind one architecture;
+- Depth Pro 2 is reusable with either primary geometry provider.
 
 Costs:
-- asset schema split is required;
-- current runtime.pack and .sphys loader need refactoring;
-- video requires temporal stabilization owned by this project;
-- batch workers need multi-input execution rather than current one-image workers;
-- Physics cache invalidation must track the Appearance asset hash.
-
-## Non-goals
-
-Stage-A video does not initially provide:
-- biomechanical physics;
-- SAM 3D Body/MHR per-frame anatomy;
-- a guaranteed persistent mesh topology;
-- automatic 4D Gaussian Splat reconstruction.
-
-Those can be layered later without changing the Stage-A raw inference contract.
+- the code must distinguish native visual geometry from structural MHR;
+- correspondence becomes a first-class data product;
+- Physics invalidation must include scale and Appearance hashes;
+- video needs its own temporal processing layer;
+- visual completion of unseen regions is a separate future feature.

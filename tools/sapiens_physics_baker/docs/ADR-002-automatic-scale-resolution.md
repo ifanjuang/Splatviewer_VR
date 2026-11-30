@@ -1,213 +1,230 @@
-# ADR-002 — Automatic metric scale resolution
+# ADR-002 — Scale is resolved before Physics
 
 Status: Accepted  
 Date: 2026-11-30
 
 ## Decision
 
-Scale is resolved by a dedicated provider-independent `ScaleResolver`.
+Scale is resolved before Physics and becomes part of the accepted visual/Appearance state.
 
-Geometry, Appearance and Physics must not silently assume that one geometry unit equals one meter.
+Physics never estimates an independent body scale.
 
-Every generated asset records:
-
+The scale system is provider-independent and records:
 - `meters_per_unit`;
 - `status`: `metric`, `estimated` or `user_calibrated`;
 - primary source;
 - contributing sources;
 - confidence;
-- relative disagreement;
-- warnings.
+- disagreement warnings;
+- scale hash/provenance.
 
-## Source hierarchy
+## User height
 
-Preferred scale evidence, from strongest to weakest:
+If the user enters a real body height, that value is authoritative.
+
+Example:
+
+    Known height = 1.78 m
+
+If the reconstructed or fitted body measures `H_geometry` in current geometry units:
+
+    scale_factor = 1.78 / H_geometry
+
+The factor is applied before Physics.
+
+For an observed full body, `H_geometry` can be measured directly from the reconstructed human geometry with pose/segmentation assistance.
+
+For a partial body, the visible bounding-box height is not a valid proxy for full stature. Use the fitted structural body:
+
+    visible observations
+      + Sapiens Pose if needed
+      + SAM 3D Body / MHR fit
+      + user height
+      -> global scale
+
+The same scale transform must be applied consistently to:
+- observed visual geometry;
+- canonical observed surface;
+- fitted MHR body;
+- skeleton;
+- later Physics structures.
+
+Do not scale the visual and structural branches independently.
+
+## Pose role
+
+Sapiens Pose is not an absolute ruler.
+
+It is invoked when useful for:
+- identifying body landmarks;
+- measuring a full-body stature more robustly;
+- understanding which fraction of the body is visible;
+- fitting/validating MHR for a partial body;
+- stabilizing video/body measurements;
+- validating other metric providers.
+
+Pose may therefore run during the scale stage even if Physics is disabled.
+
+If cached, the same Pose result is reused later by Physics.
+
+## Structural fit role
+
+SAM 3D Body -> MHR may be invoked before Physics when a partial body requires full-body interpretation for scale.
+
+This does not mean Physics has started.
+
+The result is a structural fit used for:
+- stature;
+- body proportions;
+- observed-to-body correspondence;
+- later optional Physics reuse.
+
+## Automatic source hierarchy
+
+Preferred scale evidence:
 
 1. explicit known reference / user-entered body height;
-2. Depth Pro 2 metric geometry;
-3. ml-sharp metric geometry;
-4. Sapiens2 Pointmap metric scale prediction;
-5. SAM 3D Body / MHR body-size prior;
+2. Depth Pro 2 metric depth/camera;
+3. ml-sharp metric scene scale;
+4. Sapiens Pointmap learned metric scale;
+5. SAM 3D Body / MHR anthropometric prior;
 6. Sapiens Pose anthropometric prior.
 
-Lower-priority priors validate stronger metric sources rather than averaging them away.
+Lower-priority priors validate stronger sources rather than averaging them blindly.
 
-## Important distinction: pose is not an absolute ruler
+## Geometry modes
 
-Sapiens Pose 308 is a 2D pose estimator. Pose by itself cannot recover real centimeters from one unconstrained monocular photograph.
+### Sapiens
 
-It is nevertheless useful for:
-
-- measuring a reliable body extent in image/geometry space;
-- rejecting foreshortened or occluded height estimates;
-- identifying head / shoulder / hip / ankle / heel landmarks;
-- stabilizing scale across frames;
-- converting a known/user-entered body height into a geometry scale;
-- validating the scale inferred by Depth Pro 2, ml-sharp or Sapiens Pointmap.
-
-Therefore `sapiens_pose_prior` is an estimated fallback, not an authoritative metric source.
-
-## SAM 3D Body / MHR
-
-SAM 3D Body predicts an MHR body including body scale parameters and a 3D body prior.
-
-Its estimated body stature can provide a stronger anthropometric scale prior than 2D pose alone, especially when Physics is enabled.
-
-However it is still inferred from one image. It is not treated as ground-truth metric calibration.
-
-Recommended use:
-
-    observed geometry body height in provider units
-                  +
-    MHR predicted body stature in meters
-                  ↓
-        candidate meters_per_unit
-
-This candidate validates/backs up the main geometry scale.
-
-## Sapiens2 Pointmap
-
-Sapiens2 Pointmap predicts canonical per-pixel XYZ plus a scalar used to scale the pointmap toward metric geometry.
-
-The Sapiens2 maintainers explicitly note that monocular metric scale is ill-posed and that the predicted scalar can vary significantly between nearly identical video frames.
-
-Consequences:
-
-- still image: Sapiens Pointmap scale can be used automatically, with medium confidence;
-- video: do not allow per-frame Sapiens scale to make the subject grow/shrink;
-- use a clip-level locked subject scale, preferably anchored by Depth Pro 2 when enabled.
-
-## Depth Pro 2
-
-When enabled, Depth Pro 2 is the preferred automatic metric anchor.
-
-It provides depth in meters and camera focal information. For video it is especially valuable because its published pipeline is designed for temporally consistent metric depth.
-
-Sapiens Pose/Pointmap remain useful as human-specific validation/correction signals.
-
-## ml-sharp
-
-ml-sharp declares its Gaussian representation metric with absolute scale.
-
-When ml-sharp is the geometry engine, its scale can therefore be the primary metric source. Depth Pro 2, when enabled, becomes an independent metric cross-check and optional geometry refiner.
-
-## Automatic resolution by geometry mode
-
-### Sapiens only
-
-    Sapiens Pointmap metric scalar
-          ↓
-    Sapiens Pose body-proportion check
-          ↓
-    ScaleResolver
-
-Result status:
-- usually `metric` from Pointmap, but confidence reflects monocular ambiguity;
-- if Pointmap scale is inconsistent, fallback may become `estimated`.
+Use:
+- Sapiens Pointmap scale as an automatic estimate;
+- Pose/segmentation as human validation;
+- user height if supplied.
 
 ### Sapiens + Depth Pro 2
 
-    Depth Pro 2 metric scale  ← primary
-    Sapiens Pointmap scale    ← cross-check
-    Sapiens Pose              ← human proportion check
+Preferred HQ Human metric path:
 
-This is the preferred HQ Human mode.
+    Depth Pro 2 metric depth/camera  <- primary automatic metric anchor
+    Sapiens Pointmap                <- human geometry expert
+    Sapiens Pose/seg                <- body validation
+    user height                     <- authoritative if supplied
 
-### ml-sharp only
+### ml-sharp
 
-    ml-sharp metric scale     ← primary
-    Sapiens Pose/seg          ← optional human validation
+ml-sharp native geometry remains visual truth.
+
+Its declared metric scene scale can serve as an automatic scale source.
 
 ### ml-sharp + Depth Pro 2
 
-    ml-sharp metric scale
-          ↕ metric consistency
-    Depth Pro 2 metric scale
+Use both metric providers as cross-checks.
 
-If the two disagree beyond threshold, the asset is flagged for review rather than silently averaged.
+If disagreement exceeds the configured threshold:
+- flag the asset;
+- do not silently average away a large disagreement.
 
-## User height override
+If user height is supplied, use it as final authority.
 
-Advanced UI exposes:
+## Scale lock
 
-    Scale
-    [ Auto ]
+Once accepted:
 
-    Known subject height
-    [       ] cm
+    SCALE LOCKED
 
-When a valid subject height is entered, it becomes authoritative:
+The Appearance manifest records the scale.
 
-    scale = target_height_m / measured_geometry_height
+Physics references the exact scale hash and Appearance hash.
 
-Pose/segmentation are used to measure geometry height robustly.
+Any change to:
+- known height;
+- primary scale source;
+- geometry scale;
+- structural fit affecting stature;
 
-The user value overrides learned metric estimates but provenance remains recorded.
+marks Physics stale.
+
+## Physics consequences
+
+Scale affects more than positions.
+
+For scale factor `s`:
+
+    length   ~ s
+    area     ~ s^2
+    volume   ~ s^3
+
+If mass is density-derived:
+
+    mass     ~ s^3
+
+And inertia scales approximately as:
+
+    inertia  ~ mass * length^2
+             ~ s^5
+
+Therefore changing body scale after Physics generation is not a harmless UE transform.
+
+The Physics asset must be rebuilt or physically reparameterized.
+
+## Height and weight are independent inputs
+
+Height fixes spatial scale.
+
+Weight controls mass.
+
+Two people can have the same height and different mass.
+
+Recommended profile:
+
+    Height: 178 cm
+    Weight: Auto / 75 kg
+
+If weight is unknown:
+- estimate from structural volume/density only as a prior;
+- mark the result as estimated.
 
 ## Video
 
-For video, subject scale is locked at clip level.
+A video uses one locked subject scale for the clip.
 
-Do not apply a different body scale independently to every frame.
+Never independently rescale the person every frame.
 
-Preferred strategy:
+Preferred process:
 
-1. collect valid metric observations over reliable frames;
+1. gather reliable metric observations;
 2. reject occluded/extreme-pose frames;
-3. compute a robust clip-level scale;
+3. derive one robust clip scale;
 4. apply that scale consistently;
-5. use per-frame depth only for shape/depth variation, not body growth.
+5. allow frame depth/shape variation without body growth/shrinkage.
 
-When Depth Pro 2 is active, it supplies the preferred absolute metric anchor.
-
-Without an authoritative metric source, Sapiens Pose/MHR may stabilize scale but the manifest remains `estimated`.
+Depth Pro 2 is the preferred automatic metric anchor for video.
 
 ## UI
 
 Normal UI:
 
     Scale
-    Auto  ✓
-
-    Status:
-    Metric — Depth Pro 2
-    Confidence 94 %
-
-or:
-
-    Estimated — Sapiens/MHR prior
-    Confidence 63 %
-    ⚠ No absolute reference
-
-Advanced:
-
-    Scale source priority
     [ Auto ]
 
-    [ ] Lock scale to entered height
-    Height [178.0] cm
+    Known person height
+    [        ] cm
 
-    Metric disagreement warning
-    [5.0] %
+When height is entered:
 
-    Video
-    [x] Lock subject scale across clip
+    Scale: User calibrated
+    Target height: 178.0 cm
+    Measured/fitted height: ...
+    Applied factor: ...
+    Confidence: ...
 
-## Physics
+For partial bodies, also show:
 
-Physics always consumes the resolved scale.
+    Measurement:
+    MHR-assisted partial-body scale
 
-Scale is applied consistently to:
-
-- visible geometry;
-- MHR body/skeleton;
-- bone lengths;
-- collision radii;
-- Surface / Soft / Core distances;
-- controller rest positions;
-- gravity-compatible spatial units;
-- mass/inertia derivation.
-
-Physics must never infer its own independent scale after the Appearance asset has been accepted.
-
-The Physics package references the Appearance scale provenance and hash.
+Advanced:
+- source priority;
+- disagreement threshold;
+- video scale lock;
+- allow/disallow anthropometric fallback.
