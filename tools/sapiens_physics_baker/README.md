@@ -76,6 +76,7 @@ Implemented:
 - optional Marigold Depth/Normal/Albedo workers;
 - automatic semantic SSS mask + Unreal Specular prior maps in Appearance assets;
 - provider-neutral canonical `render.albedo`: verified Sapiens2 Albedo when available, otherwise Marigold V2;
+- canonical `render.roughness`: Genesis 9 transferred prior when available, otherwise conservative Sapiens semantic fallback;
 - Marigold provider-major batch grouping by aspect-safe target resolution;
 - native `.sapp` Appearance package;
 - Physics `.sphys` package referencing Appearance and Scale Lock;
