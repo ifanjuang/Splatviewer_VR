@@ -22,7 +22,7 @@ FString QuoteArgument(const FString& Value)
     Escaped.ReplaceInline(TEXT("\""), TEXT("\\\""));
     return FString::Printf(TEXT("\"%s\""), *Escaped);
 }
-
+}
 
 void USapiensPhysicsBakerSubsystem::Deinitialize()
 {
