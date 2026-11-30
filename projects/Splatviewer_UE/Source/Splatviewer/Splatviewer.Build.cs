@@ -3,7 +3,7 @@ using System.IO;
 public class Splatviewer : ModuleRules {
  public Splatviewer(ReadOnlyTargetRules Target) : base(Target) {
   PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-  PublicDependencyModuleNames.AddRange(new string[] {"Core","CoreUObject","Engine","InputCore","EnhancedInput","HeadMountedDisplay","XRBase","RenderCore"});
+  PublicDependencyModuleNames.AddRange(new string[] {"Core","CoreUObject","Engine","InputCore","EnhancedInput","HeadMountedDisplay","XRBase","RenderCore","GeometryCore","GeometryFramework","ImageCore"});
   PrivateDependencyModuleNames.AddRange(new string[] {"Json","ApplicationCore"});
   bool HasGuwinston = File.Exists(Path.Combine(ModuleDirectory,"..","..","Plugins","GaussianSplattingRenderer","GaussianSplattingRenderer.uplugin"));
   PublicDefinitions.Add("SPLATVIEWER_WITH_GUWINSTON=" + (HasGuwinston ? "1" : "0"));
