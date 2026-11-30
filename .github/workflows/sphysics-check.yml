@@ -37,7 +37,8 @@ jobs:
           from pathlib import Path
 
           from sphysics.cache import cache_key
-          from sphysics.orchestrator import _expand_token, _safe_name
+          from sphysics.job import Job
+          from sphysics.orchestrator import Baker, _expand_token, _safe_name
           from sphysics.workers.runtime_pack import HEADER_STRUCT, HEADER_SIZE
 
           assert HEADER_STRUCT.size == HEADER_SIZE == 64
@@ -52,12 +53,61 @@ jobs:
           data = json.loads(config.read_text(encoding="utf-8"))
           assert data["schema"] == "sphysics.job.v1"
           assert data["runtime_pack"]["enabled"] is True
+          assert data["appearance_pack"]["enabled"] is True
+          assert data["physics"]["enabled"] is False
 
-          print("SPhysics lightweight checks passed")
+          import tempfile
+          root = Path(tempfile.mkdtemp(prefix="humanasset-graph-"))
+          image = root / "input.jpg"
+          image.write_bytes(b"synthetic-image")
+
+          raw = json.loads(json.dumps(data))
+          raw["image"] = str(image)
+          raw["output_dir"] = str(root / "out")
+          raw["sapiens"]["runtime"]["python"] = sys.executable
+          raw["sapiens"]["repo"] = str(root / "sapiens")
+          for spec in raw["sapiens"]["tasks"].values():
+              spec["config"] = str(root / "config.py")
+              spec["checkpoint"] = str(root / "checkpoint.pth")
+          raw["marigold"]["depth"]["enabled"] = False
+          raw["marigold"]["normal"]["enabled"] = False
+          raw["marigold"]["albedo"]["enabled"] = False
+
+          appearance_job = Job(path=root / "job.json", raw=raw)
+          names = [task.name for task in Baker(appearance_job, dry_run=True).build_tasks()]
+          assert "appearance.pack" in names
+          assert "sapiens.pose" not in names
+          assert "sam3d_body.initial_mhr" not in names
+          assert "mhr.refine" not in names
+          assert "physics.proxy" not in names
+          assert "runtime.pack" not in names
+
+          raw_physics = json.loads(json.dumps(raw))
+          raw_physics["physics"]["enabled"] = True
+          raw_physics["sam3d_body"]["runtime"]["python"] = sys.executable
+          raw_physics["sam3d_body"]["repo"] = str(root / "sam3d")
+          raw_physics["sam3d_body"]["checkpoint"] = str(root / "sam3d.ckpt")
+          raw_physics["sam3d_body"]["mhr_path"] = str(root / "mhr_model.pt")
+          raw_physics["physics_proxy"]["mhr_assets_dir"] = str(root / "mhr_assets")
+          raw_physics["physics_proxy"]["runtime"]["python"] = sys.executable
+          raw_physics["mhr_refine"]["runtime"] = {"python": sys.executable}
+          raw_physics["sapiens"]["pose"]["config"] = str(root / "pose.py")
+          raw_physics["sapiens"]["pose"]["checkpoint"] = str(root / "pose.pth")
+
+          physics_job = Job(path=root / "job-physics.json", raw=raw_physics)
+          physics_names = [task.name for task in Baker(physics_job, dry_run=True).build_tasks()]
+          assert "appearance.pack" in physics_names
+          assert "sapiens.pose" in physics_names
+          assert "sam3d_body.initial_mhr" in physics_names
+          assert "mhr.refine" in physics_names
+          assert "physics.proxy" in physics_names
+          assert "runtime.pack" in physics_names
+
+          print("Human Asset Baker lightweight checks passed")
           PY
 
 
-      - name: Smoke-test native runtime container
+      - name: Smoke-test Appearance and Physics containers
         env:
           PYTHONPATH: tools/sapiens_physics_baker
         run: |
@@ -71,7 +121,7 @@ jobs:
 
           import numpy as np
 
-          root = Path(tempfile.mkdtemp(prefix="sphysics-runtime-"))
+          root = Path(tempfile.mkdtemp(prefix="humanasset-runtime-"))
           physics = root / "physics.npz"
           surface = root / "surface.npz"
           alignment = root / "alignment.npz"
@@ -89,10 +139,14 @@ jobs:
               faces=np.array([[0, 1, 2]], dtype=np.int32),
               uv_source_top_left=np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32),
               normal_phys=np.array([[0, 0, -1]] * 3, dtype=np.float16),
+              normal_geom=np.array([[0, 0, -1]] * 3, dtype=np.float16),
+              normal_sapiens=np.array([[0, 0, -1]] * 3, dtype=np.float16),
+              normal_agreement=np.ones(3, dtype=np.float16),
               geometry_confidence=np.ones(3, dtype=np.float16),
               semantic_label=np.array([22, 22, 22], dtype=np.uint8),
-              alpha=np.ones(3, dtype=np.float16),
               semantic_entropy=np.zeros(3, dtype=np.float16),
+              alpha=np.ones(3, dtype=np.float16),
+              source_grid_xy=np.array([[0, 0], [1, 0], [0, 1]], dtype=np.int16),
           )
           np.savez_compressed(
               alignment,
@@ -113,11 +167,43 @@ jobs:
           source = root / "source.jpg"
           source.write_bytes(b"synthetic-source")
 
-          out = root / "out"
-          worker = Path("tools/sapiens_physics_baker/sphysics/workers/runtime_pack.py")
+          appearance_out = root / "appearance"
+          appearance_worker = Path(
+              "tools/sapiens_physics_baker/sphysics/workers/appearance_pack.py"
+          )
           subprocess.check_call([
               sys.executable,
-              str(worker),
+              str(appearance_worker),
+              "--surface", str(surface),
+              "--surface-meta", str(root / "surface.json"),
+              "--source-image", str(source),
+              "--source-sha256", "0" * 64,
+              "--output-dir", str(appearance_out),
+          ])
+
+          appearance_data = (appearance_out / "asset.sapp").read_bytes()
+          header = struct.Struct("<8sIIQQQQ16s")
+          magic, version, endian, file_size, manifest_offset, manifest_size, data_offset, _ = header.unpack_from(
+              appearance_data, 0
+          )
+          assert magic == b"SAPP0001"
+          assert version == 1
+          assert endian == 0x01020304
+          assert file_size == len(appearance_data)
+          assert data_offset == 64
+          appearance_manifest = json.loads(
+              appearance_data[manifest_offset:manifest_offset + manifest_size].decode("utf-8")
+          )
+          assert appearance_manifest["schema"] == "humanasset.appearance.v1"
+          assert appearance_manifest["physics_required"] is False
+
+          out = root / "physics-out"
+          physics_worker = Path(
+              "tools/sapiens_physics_baker/sphysics/workers/runtime_pack.py"
+          )
+          subprocess.check_call([
+              sys.executable,
+              str(physics_worker),
               "--physics", str(physics),
               "--physics-meta", str(root / "physics.json"),
               "--surface", str(surface),
@@ -126,11 +212,11 @@ jobs:
               "--alignment-meta", str(root / "alignment.json"),
               "--source-image", str(source),
               "--source-sha256", "0" * 64,
+              "--appearance-asset", str(appearance_out / "asset.sapp"),
               "--output-dir", str(out),
           ])
 
           data = (out / "asset.sphys").read_bytes()
-          header = struct.Struct("<8sIIQQQQ16s")
           magic, version, endian, file_size, manifest_offset, manifest_size, data_offset, _ = header.unpack_from(data, 0)
 
           assert magic == b"SPHYS001"
@@ -143,6 +229,8 @@ jobs:
               data[manifest_offset:manifest_offset + manifest_size].decode("utf-8")
           )
           assert manifest["schema"] == "sphysics.runtime.v1"
+          assert manifest["appearance"]["schema"] == "humanasset.appearance.v1"
+          assert len(manifest["appearance"]["sha256"]) == 64
 
           names = set()
           for chunk in manifest["chunks"]:
@@ -155,5 +243,5 @@ jobs:
           assert "physics.body_surface" in names
           assert "surface.vertices" in names
           assert "alignment.source_size_hw" in names
-          print("Synthetic .sphys smoke test passed")
+          print("Synthetic .sapp + .sphys smoke test passed")
           PY
