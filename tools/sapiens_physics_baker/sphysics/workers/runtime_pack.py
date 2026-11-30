@@ -24,7 +24,8 @@ PHYSICS_ARRAYS = [
     "joint_structural_mask","joint_region","joint_mass_fraction",
     "observed_position","observed_uv","observed_normal_phys","observed_semantic_label",
     "observed_geometry_confidence","observed_priority","observed_kind",
-    "observed_body_bind_vertex","observed_body_region","observed_skin_indices",
+    "observed_body_bind_vertex","observed_body_bind_face","observed_body_bind_barycentric",
+    "observed_body_bind_point","observed_body_region","observed_skin_indices",
     "observed_skin_weights","observed_rest_offset",
 ]
 
