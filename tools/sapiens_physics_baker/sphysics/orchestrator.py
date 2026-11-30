@@ -366,9 +366,7 @@ class Baker:
 
     def _build_depth_pro2_task(self) -> list[Task]:
         spec = self.job.depth_pro2
-        if not spec:
-            return []
-        if not force_enabled and spec.get("enabled", False) is False:
+        if not spec or spec.get("enabled", False) is False:
             return []
 
         runtime = spec.get("runtime") or {}
@@ -1002,7 +1000,9 @@ class Baker:
     ) -> list[Task]:
         cfg = self.job.marigold
         spec = cfg.get(modality) or {}
-        if not spec or spec.get("enabled", False) is False:
+        if not spec:
+            return []
+        if not force_enabled and spec.get("enabled", False) is False:
             return []
         if spec.get("command"):
             return self._build_external_task(f"marigold.{modality}", spec)
