@@ -81,7 +81,8 @@
     "runtime": {
       "python": "Q:/AI/envs/mhr/python.exe",
       "cwd": "Q:/AI/MHR"
-    }
+    },
+    "mechanical_profile": null
   },
   "runtime_pack": {
     "enabled": true,
