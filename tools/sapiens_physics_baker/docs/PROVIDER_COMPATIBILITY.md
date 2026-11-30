@@ -296,6 +296,18 @@ This is the preferred ml-sharp configuration when Physics or MHR correspondence 
 Default:
 - Unlit/source appearance.
 
+Automatically precomputed from Sapiens segmentation:
+- `render.sss_mask`: soft skin-probability mask for optional lit skin rendering;
+- `render.specular_ue`: Unreal Specular-input prior;
+- `render.skin_probability`: retained provenance/debug layer.
+
+Conventions:
+- SSS mask is a rendering weight/eligibility prior, not measured skin thickness or mean free path;
+- Unreal documents Specular 0.5 as the common dielectric default (~4% reflectivity);
+- the initial skin prior is 0.35, matching Epic's published measured skin value;
+- Specular is not a shininess map: Roughness remains the independent control for highlight width;
+- all of these layers are ignored by the default Unlit renderer and never feed Physics.
+
 Optional precomputed layers:
 - Albedo;
 - Ndetail;
