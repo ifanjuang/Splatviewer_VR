@@ -168,5 +168,10 @@
     "depth_mode": "buffered",
     "depth_window": 16,
     "depth_overlap": 4
+  },
+  "render_priors": {
+    "enabled": true,
+    "skin_specular_ue": 0.35,
+    "dielectric_specular_ue": 0.5
   }
 }
