@@ -279,6 +279,10 @@ class HumanAssetBakerWindow(QMainWindow):
         self.photo_unlit = QCheckBox("Keep Photo / Unlit source appearance", self)
         self.photo_unlit.setChecked(True)
         self.photo_unlit.setEnabled(False)
+        self.auto_skin_maps = QLabel(
+            "SSS + Specular: Auto from Sapiens segmentation",
+            self,
+        )
         self.marigold_depth = QCheckBox("Marigold Depth", self)
         self.marigold_normal = QCheckBox("Marigold Normal / Ndetail", self)
         self.marigold_albedo = QCheckBox("Marigold Albedo", self)
@@ -289,6 +293,7 @@ class HumanAssetBakerWindow(QMainWindow):
         self.video_overlap.setRange(0, 63)
         self.video_overlap.setValue(4)
         render_form.addRow(self.photo_unlit)
+        render_form.addRow(self.auto_skin_maps)
         render_form.addRow(self.marigold_depth)
         render_form.addRow(self.marigold_normal)
         render_form.addRow(self.marigold_albedo)
