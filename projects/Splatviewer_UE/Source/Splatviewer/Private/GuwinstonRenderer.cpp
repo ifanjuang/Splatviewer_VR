@@ -30,7 +30,7 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
 #if SPLATVIEWER_WITH_GUWINSTON
  if (!World.IsValid() || !SupportsFile(Request.AbsolutePath) || FPaths::IsRelative(Request.AbsolutePath) || !FPaths::FileExists(Request.AbsolutePath))
   return Fail(TEXT("Invalid world or PLY path"));
- if (!FMath::IsFinite(Request.MetersPerSourceUnit) || Request.MetersPerSourceUnit <= 0.0 || Request.Placement.ContainsNaN())
+ if (!FMath::IsFinite(Request.UniformSourceScale) || Request.UniformSourceScale <= 0.0 || Request.Placement.ContainsNaN())
   return Fail(TEXT("Invalid placement or scale"));
  Status.State=ESplatLoadState::Loading;
  Status.Phase=ESplatLoadPhase::Reading;
@@ -41,7 +41,7 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  if (!Asset->LoadFromPly(Request.AbsolutePath) || !Asset->IsLoaded()) {
   Unload(); return Fail(TEXT("PLY import failed"));
  }
- UnitScale=Request.MetersPerSourceUnit;
+ UnitScale=Request.UniformSourceScale;
  SetPlacement(Request.Placement);
  A->SetGaussianSplatAsset(Asset);
  Status.SplatCount=Asset->SplatCount;
