@@ -638,7 +638,6 @@ class Baker:
             "--surface-meta", str(self._task_dir(fusion) / "surface_mesh_meta.json"),
             "--source-image", str(self.job.image.resolve()),
             "--source-sha256", self.source_sha,
-            "--appearance-asset", str(self._task_dir(appearance) / "asset.sapp"),
             "--output-dir", "__TASK_OUTPUT__",
         ]
 
@@ -718,6 +717,7 @@ class Baker:
             "--alignment-meta", str(self._task_dir(alignment) / "geometry_alignment.json"),
             "--source-image", str(self.job.image.resolve()),
             "--source-sha256", self.source_sha,
+            "--appearance-asset", str(self._task_dir(appearance) / "asset.sapp"),
             "--output-dir", "__TASK_OUTPUT__",
         ]
         if spec.get("include_surface_semantics", True) is False:
