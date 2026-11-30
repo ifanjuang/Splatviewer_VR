@@ -128,6 +128,23 @@
           "marigold_v2"
         ],
         "canonical_chunk": "render.albedo"
+      },
+      "roughness": {
+        "provider": "auto",
+        "priority": [
+          "genesis9_transferred",
+          "sapiens_semantic_prior"
+        ],
+        "canonical_chunk": "render.roughness",
+        "genesis9": {
+          "enabled": false,
+          "command": null,
+          "outputs": [
+            "roughness.npy",
+            "roughness_meta.json"
+          ],
+          "contract": "linear_roughness_0_1_source_uv_after_genesis9_to_mhr_transfer"
+        }
       }
     }
   },
