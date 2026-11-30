@@ -9,6 +9,7 @@ Read first:
 - `docs/ADR-001-appearance-first-physics-optional-video.md`
 - `docs/ADR-002-automatic-scale-resolution.md`
 - `docs/ADR-003-observed-visual-structural-body.md`
+- `docs/PROVIDER_COMPATIBILITY.md`
 - `docs/WINDOWS_BATCH_UI.md`
 
 ## Current architecture
