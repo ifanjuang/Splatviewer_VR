@@ -961,6 +961,14 @@ class BatchBaker:
                         "status": "complete",
                     }
                 )
+                emit(
+                    "batch_item_result",
+                    item_id=item.item_id,
+                    status="complete",
+                    output_dir=str(item.job.output_dir),
+                    appearance_asset=manifest.get("appearance_asset"),
+                    physics_asset=manifest.get("physics_asset"),
+                )
             except Exception as exc:
                 failures.append(
                     {
@@ -1041,11 +1049,17 @@ class BatchBaker:
                     }
                 )
             else:
-                results.append(
-                    self._write_video_result(
-                        clip,
-                        frame_results,
-                    )
+                video_result = self._write_video_result(
+                    clip,
+                    frame_results,
+                )
+                results.append(video_result)
+                emit(
+                    "batch_item_result",
+                    item_id=clip.item_id,
+                    status="complete",
+                    output_dir=str(clip.output_dir),
+                    video_manifest=video_result.get("video_manifest"),
                 )
 
         summary = {
