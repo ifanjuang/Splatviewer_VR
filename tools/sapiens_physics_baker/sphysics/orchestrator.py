@@ -134,10 +134,19 @@ class Baker:
         )
         scale_lock = scale_tasks[0] if scale_tasks else None
 
+        sapiens_albedo_tasks = self._build_sapiens_albedo_task()
+        sapiens_albedo = sapiens_albedo_tasks[0] if sapiens_albedo_tasks else None
+        albedo_provider = self._resolve_albedo_provider(sapiens_albedo)
+
         marigold_tasks: list[Task] = []
         marigold_by_name: dict[str, Task] = {}
         for modality in ("depth", "normal", "albedo"):
-            built = self._build_marigold_task(modality)
+            if modality == "albedo" and albedo_provider != "marigold":
+                continue
+            built = self._build_marigold_task(
+                modality,
+                force_enabled=(modality == "albedo" and albedo_provider == "marigold"),
+            )
             marigold_tasks.extend(built)
             for task in built:
                 marigold_by_name[task.name] = task
@@ -149,6 +158,8 @@ class Baker:
             depth_pro2,
             scale_lock,
             render_priors,
+            sapiens_albedo,
+            albedo_provider,
             marigold_by_name.get("marigold.depth"),
             marigold_by_name.get("marigold.normal"),
             marigold_by_name.get("marigold.albedo"),
@@ -165,6 +176,7 @@ class Baker:
         tasks.extend(pose_tasks)
         tasks.extend(structural_tasks)
         tasks.extend(scale_tasks)
+        tasks.extend(sapiens_albedo_tasks)
         tasks.extend(marigold_tasks)
         tasks.extend(appearance_tasks)
 
@@ -248,6 +260,71 @@ class Baker:
             ))
         return result
 
+    def _build_sapiens_albedo_task(self) -> list[Task]:
+        """
+        Sapiens2 paper documents albedo estimation, but the public Model Zoo
+        currently exposes no albedo checkpoint/head. Until Meta publishes the
+        official inference contract, only an explicitly configured external
+        provider is accepted here. We intentionally do not guess the head API.
+        """
+        appearance = self.job.appearance
+        albedo_cfg = dict(appearance.get("albedo") or {})
+        provider = str(albedo_cfg.get("provider", "auto")).strip().lower()
+        if provider not in {"auto", "sapiens", "marigold", "none"}:
+            raise ValueError(f"Unsupported appearance.albedo.provider: {provider!r}")
+        if provider in {"marigold", "none"}:
+            return []
+
+        sapiens_cfg = self.job.sapiens
+        spec = dict((sapiens_cfg.get("tasks") or {}).get("albedo") or {})
+        if not spec:
+            if provider == "sapiens":
+                raise ValueError(
+                    "appearance.albedo.provider='sapiens' requires an explicit "
+                    "sapiens.tasks.albedo provider. No public Sapiens2 albedo "
+                    "checkpoint/head is currently in the official Model Zoo."
+                )
+            return []
+
+        command = spec.get("command")
+        if not command:
+            if provider == "sapiens":
+                raise ValueError(
+                    "Sapiens2 Albedo is paper-documented but not yet released "
+                    "in the public Model Zoo. Configure sapiens.tasks.albedo.command "
+                    "only when an official/verified provider is available."
+                )
+            return []
+
+        task = self._build_external_task("sapiens.albedo", spec)
+        if task:
+            # Standardize the contract expected by Appearance packing.
+            task[0].outputs = ["albedo.npy", "albedo_meta.json"]
+            task[0].signature["task"] = "albedo"
+            task[0].signature["provider"] = "sapiens2"
+            task[0].signature["contract"] = "diffuse_rgb_0_1"
+        return task
+
+    def _resolve_albedo_provider(self, sapiens_albedo: Task | None) -> str:
+        appearance = self.job.appearance
+        albedo_cfg = dict(appearance.get("albedo") or {})
+        requested = str(albedo_cfg.get("provider", "auto")).strip().lower()
+
+        if requested == "none":
+            return "none"
+        if requested == "sapiens":
+            if sapiens_albedo is None:
+                raise ValueError(
+                    "Sapiens2 Albedo was explicitly requested but no verified "
+                    "Sapiens2 albedo task is configured."
+                )
+            return "sapiens"
+        if requested == "marigold":
+            return "marigold"
+
+        # Auto: prefer a verified Sapiens2 provider, otherwise Marigold.
+        return "sapiens" if sapiens_albedo is not None else "marigold"
+
     def _build_ml_sharp_task(self) -> list[Task]:
         if self.job.geometry_engine != "ml_sharp":
             return []
@@ -289,7 +366,9 @@ class Baker:
 
     def _build_depth_pro2_task(self) -> list[Task]:
         spec = self.job.depth_pro2
-        if not spec or spec.get("enabled", False) is False:
+        if not spec:
+            return []
+        if not force_enabled and spec.get("enabled", False) is False:
             return []
 
         runtime = spec.get("runtime") or {}
@@ -915,7 +994,12 @@ class Baker:
             },
         )]
 
-    def _build_marigold_task(self, modality: str) -> list[Task]:
+    def _build_marigold_task(
+        self,
+        modality: str,
+        *,
+        force_enabled: bool = False,
+    ) -> list[Task]:
         cfg = self.job.marigold
         spec = cfg.get(modality) or {}
         if not spec or spec.get("enabled", False) is False:
@@ -992,6 +1076,8 @@ class Baker:
         depth_pro2: Task | None,
         scale_lock: Task | None,
         render_priors: Task | None,
+        sapiens_albedo: Task | None,
+        albedo_provider: str,
         marigold_depth: Task | None,
         marigold_normal: Task | None,
         marigold_albedo: Task | None,
@@ -1059,6 +1145,17 @@ class Baker:
             ]
             dependencies["render_priors"] = self._task_key(render_priors)
 
+        argv += ["--albedo-provider", albedo_provider]
+
+        if sapiens_albedo is not None:
+            argv += [
+                "--sapiens-albedo",
+                str(self._task_dir(sapiens_albedo) / "albedo.npy"),
+                "--sapiens-albedo-meta",
+                str(self._task_dir(sapiens_albedo) / "albedo_meta.json"),
+            ]
+            dependencies["sapiens_albedo"] = self._task_key(sapiens_albedo)
+
         for modality, task, filename in (
             ("depth", marigold_depth, "depth.npy"),
             ("normal", marigold_normal, "normal.npy"),
@@ -1080,9 +1177,10 @@ class Baker:
             outputs=["asset.sapp", "appearance_manifest.json"],
             signature={
                 "provider": "human_asset_baker",
-                "worker": "appearance_pack.v3",
+                "worker": "appearance_pack.v4",
                 "geometry_engine": self.job.geometry_engine,
                 "dependencies": dependencies,
+                "albedo_provider": albedo_provider,
             },
         )]
 
