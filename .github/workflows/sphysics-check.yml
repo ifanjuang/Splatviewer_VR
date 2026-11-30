@@ -121,6 +121,7 @@ jobs:
           appearance_job = Job(path=root / "job.json", raw=raw)
           names = [task.name for task in Baker(appearance_job, dry_run=True).build_tasks()]
           assert "appearance.pack" in names
+          assert "render.priors" in names
           assert "scale.lock" in names
           assert "sapiens.pose" not in names
           assert "sam3d_body.initial_mhr" not in names
@@ -165,6 +166,7 @@ jobs:
           assert "geometry.observed" not in sharp_names
           assert "fusion.surface" not in sharp_names
           assert "appearance.pack" in sharp_names
+          assert "render.priors" in sharp_names
 
           raw_sharp_dp2 = json.loads(json.dumps(raw_sharp))
           raw_sharp_dp2["depth_pro2"]["enabled"] = True
@@ -220,6 +222,76 @@ jobs:
           print("Human Asset Baker lightweight checks passed")
           PY
 
+
+      - name: Smoke-test SSS and Specular render priors
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          import numpy as np
+
+          root = Path(tempfile.mkdtemp(prefix="humanasset-render-priors-"))
+          probs = np.zeros((29, 2, 3), dtype=np.float32)
+
+          # pixel 0: face/skin
+          probs[3, 0, 0] = 1.0
+          # pixel 1: upper clothing
+          probs[23, 0, 1] = 1.0
+          # pixel 2: background
+          probs[0, 0, 2] = 1.0
+          # lower row: mixed skin/clothing for transition tests
+          probs[3, 1, :] = [0.75, 0.50, 0.25]
+          probs[23, 1, :] = [0.25, 0.50, 0.75]
+
+          np.savez_compressed(
+              root / "segmentation.npz",
+              probabilities=probs.astype(np.float16),
+              entropy=np.zeros((2, 3), dtype=np.float16),
+          )
+          (root / "segmentation_meta.json").write_text(
+              json.dumps({
+                  "source_size_hw": [200, 300],
+                  "raster_size_hw": [2, 3],
+              }),
+              encoding="utf-8",
+          )
+
+          out = root / "out"
+          worker = Path(
+              "tools/sapiens_physics_baker/sphysics/workers/render_priors.py"
+          )
+          subprocess.check_call([
+              sys.executable,
+              str(worker),
+              "--segmentation", str(root / "segmentation.npz"),
+              "--segmentation-meta", str(root / "segmentation_meta.json"),
+              "--output-dir", str(out),
+          ])
+
+          priors = np.load(out / "render_priors.npz")
+          sss = priors["sss_mask"].astype(np.float32)
+          spec = priors["specular_ue"].astype(np.float32)
+
+          assert abs(float(sss[0, 0]) - 1.0) < 1e-3
+          assert abs(float(sss[0, 1])) < 1e-3
+          assert abs(float(sss[0, 2])) < 1e-3
+          assert abs(float(spec[0, 0]) - 0.35) < 2e-3
+          assert abs(float(spec[0, 1]) - 0.50) < 2e-3
+          assert abs(float(spec[0, 2])) < 1e-3
+          assert 0.35 < float(spec[1, 1]) < 0.50
+
+          meta = json.loads(
+              (out / "render_priors_meta.json").read_text(encoding="utf-8")
+          )
+          assert meta["physics_usage"] == "none"
+          assert meta["layers"]["sss_mask"]["unlit_usage"] == "ignored"
+          assert meta["layers"]["specular_ue"]["skin_value"] == 0.35
+          print("SSS/Specular render-prior smoke test passed")
+          PY
 
       - name: Smoke-test user-height Scale Lock
         env:
