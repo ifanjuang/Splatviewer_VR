@@ -63,3 +63,12 @@ The next refactor is:
 - add the standalone Windows batch UI described in the design document.
 
 The lightweight-orchestrator and disposable-provider-process principles remain unchanged.
+
+
+## Automatic scale
+
+Metric scale is resolved independently from the geometry provider. See `docs/ADR-002-automatic-scale-resolution.md`.
+
+Depth Pro 2 or ml-sharp can provide the strongest automatic metric anchors. Sapiens Pointmap contributes its learned metric scalar; SAM 3D Body/MHR and Sapiens Pose provide human-size priors/validation. Pose alone is never presented as certain real-world centimeters.
+
+Physics inherits the accepted Appearance scale and never re-estimates scale independently.

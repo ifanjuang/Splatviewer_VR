@@ -110,5 +110,19 @@
   },
   "appearance_pack": {
     "enabled": true
+  },
+  "scale": {
+    "mode": "auto",
+    "user_height_m": null,
+    "allow_anthropometric_fallback": true,
+    "warn_relative_disagreement": 0.05,
+    "lock_video_subject_scale": true,
+    "preferred_sources": [
+      "depthpro2",
+      "ml-sharp",
+      "sapiens_pointmap",
+      "sam3d_body_mhr",
+      "sapiens_pose_prior"
+    ]
   }
 }
