@@ -600,8 +600,28 @@ class HumanAssetBakerWindow(QMainWindow):
 
     def _batch_command(self, batch_path: Path) -> tuple[str, list[str]]:
         if getattr(sys, "frozen", False):
-            return sys.executable, ["--run-batch", str(batch_path)]
-        return sys.executable, ["-m", "sphysics.windows_app", "--run-batch", str(batch_path)]
+            gui_exe = Path(sys.executable).resolve()
+            candidates = [
+                gui_exe.with_name("HumanAssetBatch.exe"),
+                gui_exe.parent.parent / "HumanAssetBatch" / "HumanAssetBatch.exe",
+            ]
+            for candidate in candidates:
+                if candidate.is_file():
+                    return str(candidate), [str(batch_path)]
+            raise FileNotFoundError(
+                "HumanAssetBatch.exe was not found next to the packaged UI. "
+                "Rebuild/distribute both PyInstaller folders."
+            )
+
+        return (
+            sys.executable,
+            [
+                "-m",
+                "sphysics.windows_app",
+                "--run-batch",
+                str(batch_path),
+            ],
+        )
 
     def _start(self) -> None:
         if self.process is not None:
