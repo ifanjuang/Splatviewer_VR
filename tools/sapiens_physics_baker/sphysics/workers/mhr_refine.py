@@ -236,6 +236,34 @@ def main() -> int:
     vertices_camera = vertices_axes + final_cam[:, None, :]
     joints_camera = joints_axes + final_cam[:, None, :]
 
+    # SAM 3D Body's official MHR head constructs the 204 model parameters as
+    # [full_pose_params(136), scales(68)]. For an anthropometric stature prior,
+    # keep the fitted subject identity and 68 fitted scales, but neutralize
+    # translation/global/body pose. MHR Y is the vertical axis before SAM's
+    # camera-axis sign flip, and MHR outputs are converted from centimeters to
+    # meters by /100 in the official SAM 3D Body head.
+    neutral_model = torch.zeros_like(final_model)
+    neutral_model[:, 136:204] = final_model[:, 136:204]
+    neutral_expr = torch.zeros_like(expr0)
+    with torch.no_grad():
+        neutral_vertices_raw, _neutral_skeleton = mhr_model(
+            final_identity,
+            neutral_model,
+            neutral_expr,
+        )
+    neutral_vertices_m = neutral_vertices_raw / 100.0
+    neutral_y = neutral_vertices_m[..., 1]
+    neutral_stature_m = float(
+        (neutral_y.max(dim=1).values - neutral_y.min(dim=1).values)[0].item()
+    )
+    neutral_extent_xyz_m = (
+        neutral_vertices_m.amax(dim=1) - neutral_vertices_m.amin(dim=1)
+    )[0]
+    if not math.isfinite(neutral_stature_m) or not (0.5 <= neutral_stature_m <= 3.0):
+        raise RuntimeError(
+            f"Implausible neutral MHR stature: {neutral_stature_m:.4f} m"
+        )
+
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(
@@ -254,6 +282,8 @@ def main() -> int:
         focal_length=focal.cpu().numpy().astype(np.float32),
         faces=np.asarray(init_npz["faces"]),
         keypoint_mapping70=np.asarray(init_npz["keypoint_mapping70"], dtype=np.float32),
+        neutral_stature_m=np.asarray([neutral_stature_m], dtype=np.float32),
+        neutral_extent_xyz_m=neutral_extent_xyz_m.cpu().numpy().astype(np.float32),
     )
 
     meta = {
@@ -266,6 +296,13 @@ def main() -> int:
         "rmse_before_px": rmse_before,
         "rmse_after_px": rmse_after,
         "best_loss": best_loss,
+        "neutral_stature": {
+            "meters": neutral_stature_m,
+            "extent_xyz_m": neutral_extent_xyz_m.cpu().numpy().astype(float).tolist(),
+            "method": "MHR neutral pose with fitted identity and fitted 68 scale parameters",
+            "vertical_axis": "MHR +Y before SAM 3D Body camera-axis sign flip",
+            "parameter_layout": "[pose/translation 0:136, scales 136:204]",
+        },
         "constraints": {
             "optimized_model_parameter_range": [3, 136],
             "fixed_global_translation_parameters": [0, 3],
