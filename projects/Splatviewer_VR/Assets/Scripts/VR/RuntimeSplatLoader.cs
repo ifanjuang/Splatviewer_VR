@@ -1138,12 +1138,31 @@ public class RuntimeSplatLoader : MonoBehaviour
         var indices = new int[splats.Length];
         for (int i = 0; i < splats.Length; i++)
         {
-            float3 p = splats[i].pos;
+            // Validate decoded attributes before computing spatial keys or packing GPU data.
+            ref SplatData splat = ref splats[i];
+            float3 p = splat.pos;
+            if (!math.all(math.isfinite(p)) ||
+                !math.all(math.isfinite(splat.dc0)) ||
+                !math.all(math.isfinite(splat.scale)) ||
+                math.any(splat.scale < 0f) ||
+                !math.all(math.isfinite(splat.rot)) ||
+                !math.isfinite(splat.opacity) || splat.opacity < 0f || splat.opacity > 1f)
+                throw new InvalidDataException($"Invalid decoded Gaussian attributes at index {i}");
+            if (splat.sh != null)
+            {
+                if (splat.sh.Length != 15)
+                    throw new InvalidDataException($"Invalid SH coefficient count at Gaussian {i}");
+                for (int j = 0; j < splat.sh.Length; j++)
+                    if (!math.all(math.isfinite(splat.sh[j])))
+                        throw new InvalidDataException($"Non-finite SH coefficient {j} at Gaussian {i}");
+            }
             bMin = math.min(bMin, p);
             bMax = math.max(bMax, p);
             indices[i] = i;
         }
 
+        if (splats.Length == 0 || !math.all(math.isfinite(bMax - bMin)))
+            throw new InvalidDataException("Empty Gaussian cloud or non-finite spatial extent");
         float3 inv = 1f / math.max(bMax - bMin, 1e-10f);
         float kScaler = (1 << 21) - 1;
         for (int i = 0; i < splats.Length; i++)
