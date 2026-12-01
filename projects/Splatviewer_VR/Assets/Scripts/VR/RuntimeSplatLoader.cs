@@ -47,6 +47,7 @@ public class RuntimeSplatLoader : MonoBehaviour
         public int splatCount;
         public float3 boundsMin;
         public float3 boundsMax;
+        public float3 viewCenter;
         public byte[] posData;
         public byte[] otherData;
         public byte[] colorData;
@@ -703,6 +704,7 @@ public class RuntimeSplatLoader : MonoBehaviour
             splatCount = splats.Length,
             boundsMin = bMin,
             boundsMax = bMax,
+            viewCenter = ComputeViewCenter(splats, bMin, bMax),
             posData = PackPositions(splats),
             otherData = PackOther(splats),
             colorData = PackColor(splats),
@@ -738,6 +740,8 @@ public class RuntimeSplatLoader : MonoBehaviour
             (Vector3)prepared.boundsMin, (Vector3)prepared.boundsMax, null
         );
         asset.name = prepared.assetName;
+        asset.runtimeViewCenter = (Vector3)prepared.viewCenter;
+        asset.hasRuntimeViewCenter = true;
         asset.runtimePosData = prepared.posData;
         asset.runtimeOtherData = prepared.otherData;
         asset.runtimeColorData = prepared.colorData;
@@ -1128,6 +1132,27 @@ public class RuntimeSplatLoader : MonoBehaviour
     }
 
     // ── Morton Reorder ────────────────────────────────────────────────────────
+
+    // Sample evenly across the Morton-ordered cloud; keep render bounds unchanged.
+    static float3 ComputeViewCenter(SplatData[] splats, float3 bMin, float3 bMax)
+    {
+        int count = Math.Min(8192, splats.Length);
+        if (count < 100) return bMin * 0.5f + bMax * 0.5f;
+        var values = new float[count];
+        float3 center = default;
+        int trim = count / 100;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int index = (int)(((2L * i + 1) * splats.Length) / (2L * count));
+                values[i] = splats[index].pos[axis];
+            }
+            Array.Sort(values);
+            center[axis] = values[trim] * 0.5f + values[count - 1 - trim] * 0.5f;
+        }
+        return center;
+    }
 
     static void MortonReorder(SplatData[] splats, out float3 bMin, out float3 bMax)
     {

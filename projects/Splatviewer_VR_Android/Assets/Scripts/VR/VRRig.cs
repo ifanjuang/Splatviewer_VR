@@ -121,7 +121,9 @@ public class VRRig : MonoBehaviour
         if (renderer == null || renderer.m_Asset == null)
             return;
 
-        Vector3 boundsCenterLocal = (renderer.m_Asset.boundsMin + renderer.m_Asset.boundsMax) * 0.5f;
+        Vector3 boundsCenterLocal = renderer.m_Asset.hasRuntimeViewCenter
+            ? renderer.m_Asset.runtimeViewCenter
+            : renderer.m_Asset.boundsMin * 0.5f + renderer.m_Asset.boundsMax * 0.5f;
         Vector3 boundsCenterWorld = renderer.transform.TransformPoint(boundsCenterLocal);
         // Align the actual tracked head, not just the rig's nominal forward.
         // Rotate around the eye so room-scale offsets do not move the viewpoint.
