@@ -6,6 +6,15 @@ def add(a,b): return tuple(x+y for x,y in zip(a,b))
 def sub(a,b): return tuple(x-y for x,y in zip(a,b))
 def mul(a,s): return tuple(x*s for x in a)
 def norm(a): return math.hypot(*a)
+def dot(a,b): return math.fsum(x*y for x,y in zip(a,b))
+def cross(a,b): return (a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+
+def volume_gradients(p):
+    a,b,c,d=p
+    u,v,w=sub(b,a),sub(c,a),sub(d,a)
+    gb,gc,gd=mul(cross(v,w),1/6),mul(cross(w,u),1/6),mul(cross(u,v),1/6)
+    return dot(u,gb), (mul(add(add(gb,gc),gd),-1),gb,gc,gd)
+
 ZERO = (0.,0.,0.)
 
 @dataclass(frozen=True)
@@ -15,8 +24,13 @@ class Edge:
     rest: float
     compliance: float
 
+@dataclass(frozen=True)
+class Tet:
+    indices: tuple
+    compliance: float
+
 class ReferenceSolver:
-    def __init__(self, positions, inverse_mass, edges, reference_gravity=ZERO):
+    def __init__(self, positions, inverse_mass, edges, reference_gravity=ZERO, tets=()):
         self.x = [tuple(p) for p in positions]
         self.rest = tuple(self.x)
         self.w = tuple(inverse_mass)
@@ -35,9 +49,20 @@ class ReferenceSolver:
                     math.isfinite(e.compliance) and e.compliance>=0):
                 raise ValueError("Invalid edge")
 
-    def step(self, dt, gravity=ZERO, forces=None, anchors=None, iterations=8, damping=4.):
+        self.tets=[]
+        for t in tets:
+            ids=tuple(t.indices)
+            if len(ids)!=4 or len(set(ids))!=4 or any(type(i) is not int or not 0<=i<len(self.x) for i in ids):
+                raise ValueError("Invalid tetrahedron")
+            v,_=volume_gradients([self.rest[i] for i in ids])
+            if not math.isfinite(v) or v<=1e-15 or not math.isfinite(t.compliance) or t.compliance<0:
+                raise ValueError("Degenerate or inverted rest tetrahedron")
+            self.tets.append((ids,v,t.compliance))
+
+    def step(self, dt, gravity=None, forces=None, anchors=None, iterations=8, damping=4.):
         if not math.isfinite(dt) or dt<=0 or type(iterations) is not int or iterations<1 or not math.isfinite(damping) or damping<0:
             raise ValueError("Invalid step")
+        gravity = self.g0 if gravity is None else gravity
         forces = {} if forces is None else forces
         anchors = {} if anchors is None else anchors
         for p in [gravity,*forces.values(),*anchors.values()]:
@@ -57,6 +82,7 @@ class ReferenceSolver:
             self.v[i]=add(mul(self.v[i],math.exp(-damping*dt)),mul(a,dt))
             self.x[i]=add(self.x[i],mul(self.v[i],dt))
         lam=[0.]*len(self.edges)
+        vl=[0.]*len(self.tets)
         for _ in range(iterations):
             for j,e in enumerate(self.edges):
                 wa,wb=self.w[e.a],self.w[e.b]
@@ -76,5 +102,15 @@ class ReferenceSolver:
                 lam[j]+=dl
                 self.x[e.a]=add(self.x[e.a],mul(n,wa*dl))
                 self.x[e.b]=sub(self.x[e.b],mul(n,wb*dl))
+            for j,(ids,rest,compliance) in enumerate(self.tets):
+                v,grads=volume_gradients([self.x[i] for i in ids])
+                alpha=compliance/(dt*dt)
+                denom=math.fsum(self.w[i]*dot(g,g) for i,g in zip(ids,grads))
+                if denom<=1e-30:
+                    continue
+                dl=(-(v-rest)-alpha*vl[j])/(denom+alpha)
+                vl[j]+=dl
+                for i,g in zip(ids,grads):
+                    self.x[i]=add(self.x[i],mul(g,self.w[i]*dl))
         self.v=[mul(sub(p,q),1/dt) for p,q in zip(self.x,old)]
         return tuple(self.x)
