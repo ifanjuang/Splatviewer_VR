@@ -67,9 +67,11 @@ class ReferenceSolver:
                 raise ValueError("Degenerate or inverted rest tetrahedron")
             self.tets.append((ids,v,t.compliance))
 
-    def step(self, dt, gravity=None, forces=None, anchors=None, iterations=8, damping=4., attachments=()):
+    def step(self, dt, gravity=None, forces=None, anchors=None, iterations=8, damping=4., attachments=(), min_volume_ratio=0.01):
         if not math.isfinite(dt) or dt<=0 or type(iterations) is not int or iterations<1 or not math.isfinite(damping) or damping<0:
             raise ValueError("Invalid step")
+        if not math.isfinite(min_volume_ratio) or not 0<min_volume_ratio<1:
+            raise ValueError("Invalid minimum volume ratio")
         gravity = self.g0 if gravity is None else gravity
         forces = {} if forces is None else forces
         anchors = {} if anchors is None else anchors
@@ -91,6 +93,7 @@ class ReferenceSolver:
             if any(not math.isfinite(c) or c<0 for c in a.compliance):
                 raise ValueError("Invalid attachment compliance")
         old = self.x[:]
+        old_v = self.v[:]
         g = sub(gravity,self.g0)
         for i,w in enumerate(self.w):
             if w==0:
@@ -148,5 +151,13 @@ class ReferenceSolver:
                     dl=(-c-alpha*al[j][k])/(self.w[i]+alpha)
                     al[j][k]+=dl
                     self.x[i]=add(self.x[i],mul(axis,self.w[i]*dl))
+        # Transactional rejection, not a collision or inversion barrier.
+        # Caller may retry with smaller substeps and interpolated anchors.
+        if any(not all(map(math.isfinite,p)) for p in self.x) or any(
+                volume_gradients([self.x[i] for i in ids])[0]<rest*min_volume_ratio
+                for ids,rest,_ in self.tets):
+            self.x=old
+            self.v=old_v
+            raise FloatingPointError("Unsafe deformation: step rejected")
         self.v=[mul(sub(p,q),1/dt) for p,q in zip(self.x,old)]
         return tuple(self.x)
