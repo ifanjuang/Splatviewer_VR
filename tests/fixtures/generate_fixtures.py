@@ -10,25 +10,37 @@ OUT = Path(__file__).resolve().parent / "generated"
 POINTS = [(1., 2., 3.), (-2., .5, 1.), (.25, -1., 2.)]
 ODD_X = {2, 3, 6, 9, 12, 14}  # excludes DC
 
-def ply(degree, mixed=False, crlf=False):
+def ply(degree, mixed=False, crlf=False, drop=(), trailing_element=False, leading_element=False):
     n = (degree + 1)**2 - 1
     names = ["x","y","z","f_dc_0","f_dc_1","f_dc_2","opacity",
              "scale_0","scale_1","scale_2","rot_0","rot_1","rot_2","rot_3"]
     names += [f"f_rest_{i}" for i in range(3*n)]
+    names = [x for x in names if x not in drop]
     props = ["property float " + x for x in names]
     if mixed:
         props.insert(1, "property uchar marker")
-    lines = ["ply","format binary_little_endian 1.0",f"element vertex {len(POINTS)}",*props,"end_header"]
+    lines = ["ply","format binary_little_endian 1.0"]
+    if leading_element:
+        lines.append("element extrinsic 16")
+    lines += [f"element vertex {len(POINTS)}", *props]
+    if trailing_element:
+        lines.append("element extrinsic 16")
+    lines.append("end_header")
     sep = "\r\n" if crlf else "\n"
     data = bytearray((sep.join(lines)+sep).encode("ascii"))
+    if leading_element:
+        data.extend(struct.pack("<"+"f"*16, *range(16)))
     for i,p in enumerate(POINTS):
         vals = [*p,.1,.2,.3,2.,-2.,-3.,-4.,1.,0.,0.,0.]
+        vals = [v for v,nm in zip(vals, [x for x in ["x","y","z","f_dc_0","f_dc_1","f_dc_2","opacity","scale_0","scale_1","scale_2","rot_0","rot_1","rot_2","rot_3"]]) if nm not in drop]
         vals += [(c+1)*.1 + (j+1)*.001 for c in range(3) for j in range(n)]
         if mixed:
             data.extend(struct.pack("<fB", vals[0], 231))
             data.extend(struct.pack("<"+"f"*(len(vals)-1),*vals[1:]))
         else:
             data.extend(struct.pack("<"+"f"*len(vals),*vals))
+    if trailing_element:
+        data.extend(struct.pack("<"+"f"*16, *range(16)))
     return bytes(data)
 
 def pack_q(q):
@@ -68,6 +80,11 @@ def main():
         for v in (2,3):
             write(f"v{v}_sh{d}.spz",gzip.compress(spz(v,d),mtime=0),True,degree=d,count=3)
     write("mixed_crlf.ply",ply(2,True,True),True,degree=2,count=3)
+    # SHARP-like layout: extra element AFTER the vertex data must be ignored (expected: 3 splats).
+    write("sharp_trailing_element.ply",ply(0,trailing_element=True),True,degree=0,count=3)
+    # Expected rejections under the strict runtime parser.
+    write("missing_f_dc.ply",ply(0,drop=("f_dc_0","f_dc_1","f_dc_2")),False)
+    write("nonempty_element_before_vertex.ply",ply(0,leading_element=True),False)
     write("truncated.ply",ply(3)[:-1],False)
     write("missing_sh.ply",ply(1).replace(b"f_rest_8",b"f_rest_9"),False)
     write("truncated.spz",gzip.compress(spz(3,3)[:-1],mtime=0),False)
