@@ -24,7 +24,7 @@ class TissueTests(unittest.TestCase):
         self.assertAlmostEqual(2*edge_compliance(self.t,1,.05,.01),c)
         self.assertAlmostEqual(volume_compliance(self.t,.001),.001/2000)
     def test_depth(self):
-        self.assertEqual(depth(.02,.03),.4)
+        self.assertAlmostEqual(depth(.02,.03),.4)
         with self.assertRaises(ValueError): depth(0,0)
     def test_mix(self):
         b=Tissue(100,10,200,900,2,1)
