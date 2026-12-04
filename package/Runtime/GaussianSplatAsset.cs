@@ -26,6 +26,8 @@ namespace GaussianSplatting.Runtime
         public int splatCount => m_SplatCount;
         public Vector3 boundsMin => m_BoundsMin;
         public Vector3 boundsMax => m_BoundsMax;
+        [System.NonSerialized] public bool hasRuntimeViewCenter;
+        [System.NonSerialized] public Vector3 runtimeViewCenter;
         public Hash128 dataHash => m_DataHash;
 
         // Match VECTOR_FMT_* in HLSL

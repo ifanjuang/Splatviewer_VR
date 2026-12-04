@@ -47,6 +47,7 @@ public class RuntimeSplatLoader : MonoBehaviour
         public int splatCount;
         public float3 boundsMin;
         public float3 boundsMax;
+        public float3 viewCenter;
         public byte[] posData;
         public byte[] otherData;
         public byte[] colorData;
@@ -703,6 +704,7 @@ public class RuntimeSplatLoader : MonoBehaviour
             splatCount = splats.Length,
             boundsMin = bMin,
             boundsMax = bMax,
+            viewCenter = ComputeViewCenter(splats, bMin, bMax),
             posData = PackPositions(splats),
             otherData = PackOther(splats),
             colorData = PackColor(splats),
@@ -738,6 +740,8 @@ public class RuntimeSplatLoader : MonoBehaviour
             (Vector3)prepared.boundsMin, (Vector3)prepared.boundsMax, null
         );
         asset.name = prepared.assetName;
+        asset.runtimeViewCenter = (Vector3)prepared.viewCenter;
+        asset.hasRuntimeViewCenter = true;
         asset.runtimePosData = prepared.posData;
         asset.runtimeOtherData = prepared.otherData;
         asset.runtimeColorData = prepared.colorData;
@@ -784,88 +788,109 @@ public class RuntimeSplatLoader : MonoBehaviour
         public float3[] sh;    // SH bands 1-15, interleaved (R,G,B) per band (may be null)
     }
 
+    static string ReadPlyHeaderLine(Stream stream, ref int total)
+    {
+        var line = new StringBuilder();
+        while (true)
+        {
+            int b = stream.ReadByte();
+            if (b < 0 || ++total > 65536) throw new InvalidDataException("Invalid or oversized PLY header");
+            if (b == 10) return line.ToString().TrimEnd('\r');
+            line.Append((char)b);
+        }
+    }
+
+    static int PlyScalarSize(string type)
+    {
+        switch (type)
+        {
+            case "char": case "int8": case "uchar": case "uint8": return 1;
+            case "short": case "int16": case "ushort": case "uint16": return 2;
+            case "int": case "int32": case "uint": case "uint32": case "float": case "float32": return 4;
+            case "double": case "float64": return 8;
+            default: throw new InvalidDataException("Unsupported PLY scalar: " + type);
+        }
+    }
+
+    static float ReadPlyScalar(byte[] data, int offset, string type)
+    {
+        switch (type)
+        {
+            case "char": case "int8": return unchecked((sbyte)data[offset]);
+            case "uchar": case "uint8": return data[offset];
+            case "short": case "int16": return BitConverter.ToInt16(data, offset);
+            case "ushort": case "uint16": return BitConverter.ToUInt16(data, offset);
+            case "int": case "int32": return BitConverter.ToInt32(data, offset);
+            case "uint": case "uint32": return BitConverter.ToUInt32(data, offset);
+            case "float": case "float32": return BitConverter.ToSingle(data, offset);
+            case "double": case "float64": return (float)BitConverter.ToDouble(data, offset);
+            default: throw new InvalidDataException("Unsupported PLY scalar: " + type);
+        }
+    }
+
     static SplatData[] ReadPly(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read);
         using var reader = new BinaryReader(fs, Encoding.ASCII);
 
-        // Parse header
+        // Read exact header bytes; do not scan binary payload for a marker.
         var props = new List<string>();
-        int vertexCount = 0;
-        bool inVertex = false;
-        long headerBytes = 0;
-
-        using (var headerReader = new StreamReader(fs, Encoding.ASCII, false, 4096, leaveOpen: true))
+        var types = new List<string>();
+        var offsets = new List<int>();
+        int vertexCount = 0, vertexBytes = 0;
+        bool inVertex = false, seenVertex = false, binary = false;
+        int headerBytes = 0;
+        if (ReadPlyHeaderLine(fs, ref headerBytes) != "ply")
+            throw new InvalidDataException("Invalid PLY magic");
+        while (true)
         {
-            while (true)
+            string line = ReadPlyHeaderLine(fs, ref headerBytes);
+            var parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) continue;
+            if (parts[0] == "end_header") break;
+            if (parts[0] == "format")
+                binary = parts.Length == 3 && parts[1] == "binary_little_endian" && parts[2] == "1.0";
+            else if (parts[0] == "element")
             {
-                string line = headerReader.ReadLine();
-                if (line == null)
-                    throw new Exception("Unexpected end of PLY header");
-
-                headerBytes += Encoding.ASCII.GetByteCount(line) + 1; // +1 for newline
-
-                if (line.StartsWith("element vertex"))
+                if (parts.Length != 3 || !int.TryParse(parts[2], out int count) || count < 0)
+                    throw new InvalidDataException("Invalid PLY element");
+                inVertex = parts[1] == "vertex";
+                if (inVertex)
                 {
-                    vertexCount = int.Parse(line.Split(' ')[2]);
-                    inVertex = true;
+                    if (seenVertex) throw new InvalidDataException("Duplicate PLY vertex element");
+                    seenVertex = true;
+                    vertexCount = count;
                 }
-                else if (line.StartsWith("element "))
-                {
-                    inVertex = false;
-                }
-                else if (line.StartsWith("property") && inVertex)
-                {
-                    // "property float x" → extract "x"
-                    var parts = line.Split(' ');
-                    if (parts.Length >= 3)
-                        props.Add(parts[2]);
-                }
-                else if (line == "end_header")
-                {
-                    headerBytes += 0; // already counted
-                    break;
-                }
+                else if (!seenVertex && count != 0)
+                    throw new InvalidDataException("PLY vertex must precede nonempty elements");
+            }
+            else if (parts[0] == "property" && inVertex)
+            {
+                if (parts.Length != 3 || props.Contains(parts[2]))
+                    throw new InvalidDataException("Unsupported or duplicate PLY vertex property");
+                offsets.Add(vertexBytes);
+                vertexBytes = checked(vertexBytes + PlyScalarSize(parts[1]));
+                types.Add(parts[1]);
+                props.Add(parts[2]);
             }
         }
+        if (!binary || vertexCount <= 0 || vertexBytes == 0)
+            throw new InvalidDataException("Expected binary little-endian Gaussian PLY");
+        if ((long)vertexCount * vertexBytes > fs.Length - fs.Position)
+            throw new InvalidDataException("Truncated PLY vertex data");
 
-        // Seek to start of binary data (header parsing consumed some buffer)
-        // Recompute: scan forward for "end_header\n"
-        fs.Seek(0, SeekOrigin.Begin);
-        byte[] allHeader = new byte[Math.Min(fs.Length, 64 * 1024)];
-        fs.Read(allHeader, 0, allHeader.Length);
-        string headerStr = Encoding.ASCII.GetString(allHeader);
-        int endIdx = headerStr.IndexOf("end_header\n", StringComparison.Ordinal);
-        if (endIdx < 0)
-        {
-            endIdx = headerStr.IndexOf("end_header\r\n", StringComparison.Ordinal);
-            if (endIdx < 0)
-                throw new Exception("Could not find end_header in PLY");
-            endIdx += "end_header\r\n".Length;
-        }
-        else
-        {
-            endIdx += "end_header\n".Length;
-        }
-        fs.Seek(endIdx, SeekOrigin.Begin);
-
-        if (vertexCount <= 0 || props.Count == 0)
-            throw new Exception($"Invalid PLY: {vertexCount} vertices, {props.Count} properties");
-
-        // Build property index map
         var propIdx = new Dictionary<string, int>();
-        for (int i = 0; i < props.Count; i++)
-            propIdx[props[i]] = i;
-
-        int stride = props.Count; // number of floats per vertex
-        bool hasSH = propIdx.ContainsKey("f_rest_0");
+        for (int i = 0; i < props.Count; i++) propIdx.Add(props[i], i);
+        foreach (string required in new[] { "x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2", "rot_0", "rot_1", "rot_2", "rot_3" })
+            if (!propIdx.ContainsKey(required)) throw new InvalidDataException("Missing Gaussian PLY property: " + required);
         int shCount = 0;
-        if (hasSH)
-        {
-            for (int i = 0; i < 45; i++)
-                if (propIdx.ContainsKey($"f_rest_{i}"))
-                    shCount = i + 1;
-        }
+        foreach (string name in props)
+            if (name.StartsWith("f_rest_", StringComparison.Ordinal)) shCount++;
+        if (shCount != 0 && shCount != 9 && shCount != 24 && shCount != 45)
+            throw new InvalidDataException("Unsupported PLY SH coefficient count: " + shCount);
+        int shPerChannel = shCount / 3;
+        for (int i = 0; i < shCount; i++)
+            if (!propIdx.ContainsKey("f_rest_" + i)) throw new InvalidDataException("Noncontiguous PLY SH properties");
 
         // Pre-resolve property indices (avoids per-vertex dictionary lookups + string allocations)
         int iX = propIdx.TryGetValue("x", out int _pi) ? _pi : -1;
@@ -891,31 +916,40 @@ public class RuntimeSplatLoader : MonoBehaviour
                 shIdx[j] = propIdx.TryGetValue($"f_rest_{j}", out _pi) ? _pi : -1;
         }
 
-        // Read all binary vertex data in one bulk read (avoids ~N individual Read calls)
-        int vertexBytes = stride * 4;
-        byte[] allVertexData = new byte[(long)vertexCount * vertexBytes];
-        int totalBytesRead = 0;
-        while (totalBytesRead < allVertexData.Length)
-        {
-            int r = fs.Read(allVertexData, totalBytesRead, allVertexData.Length - totalBytesRead);
-            if (r == 0) throw new Exception($"PLY truncated: read {totalBytesRead} of {allVertexData.Length} bytes");
-            totalBytesRead += r;
-        }
-
+        // Bounded blocks avoid holding a second full copy of the input file.
+        int rowsPerBlock = Math.Max(1, (1024 * 1024) / vertexBytes);
+        var block = new byte[checked(rowsPerBlock * vertexBytes)];
         var splats = new SplatData[vertexCount];
-        var floatBuf = new float[stride];
-
+        var floatBuf = new float[props.Count];
+        bool allFloat = types.TrueForAll(t => t == "float" || t == "float32");
         for (int v = 0; v < vertexCount; v++)
         {
-            Buffer.BlockCopy(allVertexData, v * vertexBytes, floatBuf, 0, vertexBytes);
+            int row = v % rowsPerBlock;
+            if (row == 0)
+            {
+                int remaining = Math.Min(rowsPerBlock, vertexCount - v) * vertexBytes;
+                int read = 0;
+                while (read < remaining)
+                {
+                    int got = fs.Read(block, read, remaining - read);
+                    if (got <= 0) throw new InvalidDataException("Truncated PLY vertex data");
+                    read += got;
+                }
+            }
+            int baseOffset = row * vertexBytes;
+            if (allFloat)
+                Buffer.BlockCopy(block, baseOffset, floatBuf, 0, vertexBytes);
+            else
+                for (int k = 0; k < props.Count; k++)
+                    floatBuf[k] = ReadPlyScalar(block, baseOffset + offsets[k], types[k]);
 
             ref SplatData s = ref splats[v];
 
-            s.pos = new float3(
+            s.pos = GaussianUtils.MirrorPositionX(new float3(
                 iX >= 0 ? floatBuf[iX] : 0f,
                 iY >= 0 ? floatBuf[iY] : 0f,
                 iZ >= 0 ? floatBuf[iZ] : 0f
-            );
+            ));
 
             float3 rawDc0 = new float3(
                 iDc0 >= 0 ? floatBuf[iDc0] : 0f,
@@ -939,17 +973,18 @@ public class RuntimeSplatLoader : MonoBehaviour
                 iRot3 >= 0 ? floatBuf[iRot3] : 0f
             );
             q = GaussianUtils.NormalizeSwizzleRotation(q);
+            q = GaussianUtils.MirrorRotationX(q);
             s.rot = GaussianUtils.PackSmallest3Rotation(q);
 
             if (shIdx != null)
             {
                 s.sh = new float3[15];
-                for (int j = 0; j < 15; j++)
+                for (int j = 0; j < shPerChannel; j++)
                 {
-                    float sr = (j < shCount && shIdx[j] >= 0) ? floatBuf[shIdx[j]] : 0f;
-                    float sg = (j + 15 < shCount && shIdx[j + 15] >= 0) ? floatBuf[shIdx[j + 15]] : 0f;
-                    float sb = (j + 30 < shCount && shIdx[j + 30] >= 0) ? floatBuf[shIdx[j + 30]] : 0f;
-                    s.sh[j] = new float3(sr, sg, sb);
+                    float sr = floatBuf[shIdx[j]];
+                    float sg = floatBuf[shIdx[j + shPerChannel]];
+                    float sb = floatBuf[shIdx[j + 2 * shPerChannel]];
+                    s.sh[j] = GaussianUtils.MirrorSHCoefficientX(j, new float3(sr, sg, sb));
                 }
             }
         }
@@ -963,38 +998,32 @@ public class RuntimeSplatLoader : MonoBehaviour
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read);
         using var gz = new GZipStream(fs, CompressionMode.Decompress);
-        using var ms = new MemoryStream();
-        gz.CopyTo(ms);
-        byte[] raw = ms.ToArray();
-
-        if (raw.Length < 16)
-            throw new Exception("SPZ file too small for header");
-
-        // Parse header (16 bytes)
-        uint magic = BitConverter.ToUInt32(raw, 0);
-        uint version = BitConverter.ToUInt32(raw, 4);
-        uint numPoints = BitConverter.ToUInt32(raw, 8);
-        uint shFracFlags = BitConverter.ToUInt32(raw, 12);
-
-        if (magic != 0x5053474E) // "NGSP"
-            throw new Exception($"Invalid SPZ magic: 0x{magic:X8}");
+        // Read and validate the header before allocating the payload.
+        var header = new byte[16];
+        ReadSpzExactly(gz, header, 0, header.Length);
+        uint magic = BitConverter.ToUInt32(header, 0);
+        uint version = BitConverter.ToUInt32(header, 4);
+        uint numPoints = BitConverter.ToUInt32(header, 8);
+        if (magic != 0x5053474E)
+            throw new InvalidDataException("Invalid SPZ magic");
         if (version < 2 || version > 3)
-            throw new Exception($"Unsupported SPZ version: {version}");
-        if (numPoints > 10_000_000)
-            throw new Exception($"SPZ numPoints too large: {numPoints}");
-
-        int shLevel = (int)(shFracFlags & 0xFF);
-        int fractBits = (int)((shFracFlags >> 8) & 0xFF);
+            throw new InvalidDataException($"Unsupported gzip SPZ version: {version}");
+        if (numPoints == 0 || numPoints > 10_000_000)
+            throw new InvalidDataException($"Invalid SPZ point count: {numPoints}");
+        int shLevel = header[12];
+        int fractBits = header[13];
+        if (shLevel > 3 || fractBits > 24 || (header[14] & ~1) != 0)
+            throw new InvalidDataException("Unsupported SPZ degree, fractional bits or flags");
         float fractScale = 1.0f / (1 << fractBits);
-
-        int[] shCoeffsTable = { 0, 3, 8, 15 };
-        int shCoeffs = (shLevel >= 0 && shLevel <= 3) ? shCoeffsTable[shLevel] : 0;
-
+        int shCoeffs = (shLevel + 1) * (shLevel + 1) - 1;
         int n = (int)numPoints;
-        // Validate data size: position(9) + alpha(1) + color(3) + scale(3) + rot(3) + sh(3*shCoeffs)
-        int expectedBytes = 16 + n * (9 + 1 + 3 + 3 + 3 + 3 * shCoeffs);
-        if (raw.Length < expectedBytes)
-            throw new Exception($"SPZ file truncated: {raw.Length} < {expectedBytes}");
+        int rotationBytes = version == 3 ? 4 : 3;
+        int expectedBytes = checked(16 + n * (16 + rotationBytes + 3 * shCoeffs));
+        byte[] raw = new byte[expectedBytes];
+        Buffer.BlockCopy(header, 0, raw, 0, 16);
+        ReadSpzExactly(gz, raw, 16, expectedBytes - 16);
+        if (gz.ReadByte() != -1)
+            throw new InvalidDataException("Unexpected trailing SPZ payload");
 
         // Structure-of-arrays layout after header
         int off = 16;
@@ -1002,7 +1031,7 @@ public class RuntimeSplatLoader : MonoBehaviour
         int alphaOff = off;         off += n * 1;
         int colorOff = off;         off += n * 3;
         int scaleOff = off;         off += n * 3;
-        int rotOff = off;           off += n * 3;
+        int rotOff = off;           off += n * rotationBytes;
         int shOff = off;
 
         var splats = new SplatData[n];
@@ -1013,11 +1042,11 @@ public class RuntimeSplatLoader : MonoBehaviour
 
             // Position: 3 × 24-bit signed integer, scaled by fractScale
             int pBase = posOff + i * 9;
-            s.pos = new float3(
+            s.pos = GaussianUtils.MirrorPositionX(new float3(
                 SignExtend24(raw[pBase + 0] | (raw[pBase + 1] << 8) | (raw[pBase + 2] << 16)) * fractScale,
                 SignExtend24(raw[pBase + 3] | (raw[pBase + 4] << 8) | (raw[pBase + 5] << 16)) * fractScale,
                 SignExtend24(raw[pBase + 6] | (raw[pBase + 7] << 8) | (raw[pBase + 8] << 16)) * fractScale
-            );
+            ));
 
             // Alpha: 1 byte [0,255] → [0,1]
             s.opacity = raw[alphaOff + i] / 255f;
@@ -1037,15 +1066,33 @@ public class RuntimeSplatLoader : MonoBehaviour
             );
             s.scale = GaussianUtils.LinearScale(logScale);
 
-            // Rotation: 3 bytes (xyz), derive w
-            int rBase = rotOff + i * 3;
-            float3 rxyz = new float3(
-                raw[rBase]     / 127.5f - 1f,
-                raw[rBase + 1] / 127.5f - 1f,
-                raw[rBase + 2] / 127.5f - 1f
-            );
-            float rw = math.sqrt(math.max(0f, 1f - math.dot(rxyz, rxyz)));
-            float4 q = math.normalize(new float4(rxyz, rw));
+            int rBase = rotOff + i * rotationBytes;
+            float4 q;
+            if (version == 3)
+            {
+                uint packed = BitConverter.ToUInt32(raw, rBase);
+                int largest = (int)(packed >> 30);
+                q = new float4(0f);
+                float sum = 0f;
+                // SPZ stores sign + 9-bit magnitude, highest component first.
+                for (int c = 3; c >= 0; --c)
+                {
+                    if (c == largest) continue;
+                    float value = (packed & 511u) * (0.7071067811865475f / 511f);
+                    if ((packed & 512u) != 0) value = -value;
+                    q[c] = value;
+                    sum += value * value;
+                    packed >>= 10;
+                }
+                q[largest] = math.sqrt(math.max(0f, 1f - sum));
+                q = math.normalize(q);
+            }
+            else
+            {
+                float3 xyz = new float3(raw[rBase], raw[rBase + 1], raw[rBase + 2]) / 127.5f - 1f;
+                q = math.normalize(new float4(xyz, math.sqrt(math.max(0f, 1f - math.dot(xyz, xyz)))));
+            }
+            q = GaussianUtils.MirrorRotationX(q);
             s.rot = GaussianUtils.PackSmallest3Rotation(q);
 
             // SH coefficients
@@ -1056,16 +1103,27 @@ public class RuntimeSplatLoader : MonoBehaviour
                 for (int j = 0; j < shCoeffs && j < 15; j++)
                 {
                     int b = shBase + j * 3;
-                    s.sh[j] = new float3(
+                    s.sh[j] = GaussianUtils.MirrorSHCoefficientX(j, new float3(
                         (raw[b]     - 128f) / 128f,
                         (raw[b + 1] - 128f) / 128f,
                         (raw[b + 2] - 128f) / 128f
-                    );
+                    ));
                 }
             }
         }
 
         return splats;
+    }
+
+    static void ReadSpzExactly(Stream stream, byte[] buffer, int offset, int count)
+    {
+        while (count > 0)
+        {
+            int read = stream.Read(buffer, offset, count);
+            if (read <= 0) throw new InvalidDataException("Truncated SPZ payload");
+            offset += read;
+            count -= read;
+        }
     }
 
     static int SignExtend24(int v)
@@ -1074,6 +1132,27 @@ public class RuntimeSplatLoader : MonoBehaviour
     }
 
     // ── Morton Reorder ────────────────────────────────────────────────────────
+
+    // Sample evenly across the Morton-ordered cloud; keep render bounds unchanged.
+    static float3 ComputeViewCenter(SplatData[] splats, float3 bMin, float3 bMax)
+    {
+        int count = Math.Min(8192, splats.Length);
+        if (count < 100) return bMin * 0.5f + bMax * 0.5f;
+        var values = new float[count];
+        float3 center = default;
+        int trim = count / 100;
+        for (int axis = 0; axis < 3; axis++)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                int index = (int)(((2L * i + 1) * splats.Length) / (2L * count));
+                values[i] = splats[index].pos[axis];
+            }
+            Array.Sort(values);
+            center[axis] = values[trim] * 0.5f + values[count - 1 - trim] * 0.5f;
+        }
+        return center;
+    }
 
     static void MortonReorder(SplatData[] splats, out float3 bMin, out float3 bMax)
     {
@@ -1084,12 +1163,31 @@ public class RuntimeSplatLoader : MonoBehaviour
         var indices = new int[splats.Length];
         for (int i = 0; i < splats.Length; i++)
         {
-            float3 p = splats[i].pos;
+            // Validate decoded attributes before computing spatial keys or packing GPU data.
+            ref SplatData splat = ref splats[i];
+            float3 p = splat.pos;
+            if (!math.all(math.isfinite(p)) ||
+                !math.all(math.isfinite(splat.dc0)) ||
+                !math.all(math.isfinite(splat.scale)) ||
+                math.any(splat.scale < 0f) ||
+                !math.all(math.isfinite(splat.rot)) ||
+                !math.isfinite(splat.opacity) || splat.opacity < 0f || splat.opacity > 1f)
+                throw new InvalidDataException($"Invalid decoded Gaussian attributes at index {i}");
+            if (splat.sh != null)
+            {
+                if (splat.sh.Length != 15)
+                    throw new InvalidDataException($"Invalid SH coefficient count at Gaussian {i}");
+                for (int j = 0; j < splat.sh.Length; j++)
+                    if (!math.all(math.isfinite(splat.sh[j])))
+                        throw new InvalidDataException($"Non-finite SH coefficient {j} at Gaussian {i}");
+            }
             bMin = math.min(bMin, p);
             bMax = math.max(bMax, p);
             indices[i] = i;
         }
 
+        if (splats.Length == 0 || !math.all(math.isfinite(bMax - bMin)))
+            throw new InvalidDataException("Empty Gaussian cloud or non-finite spatial extent");
         float3 inv = 1f / math.max(bMax - bMin, 1e-10f);
         float kScaler = (1 << 21) - 1;
         for (int i = 0; i < splats.Length; i++)
@@ -1101,15 +1199,22 @@ public class RuntimeSplatLoader : MonoBehaviour
 
         Array.Sort(keys, indices);
 
-        // In-place cycle permutation — avoids allocating a full SplatData[N] copy
+        // Sorted indices map destination to source. Follow each cycle in that
+        // direction, keeping the complete splat together and using one temporary.
         for (int i = 0; i < splats.Length; i++)
         {
-            while (indices[i] != i)
+            if (indices[i] == i) continue;
+            SplatData saved = splats[i];
+            int current = i;
+            while (indices[current] != i)
             {
-                int target = indices[i];
-                (splats[i], splats[target]) = (splats[target], splats[i]);
-                (indices[i], indices[target]) = (indices[target], target);
+                int next = indices[current];
+                splats[current] = splats[next];
+                indices[current] = current;
+                current = next;
             }
+            splats[current] = saved;
+            indices[current] = current;
         }
     }
 

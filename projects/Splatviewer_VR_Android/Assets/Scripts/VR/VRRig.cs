@@ -104,11 +104,11 @@ public class VRRig : MonoBehaviour
     public void ResetToSpawnPoint(GaussianSplatRenderer renderer = null)
     {
         ApplySpawnPoint();
-        AlignToRenderer(renderer);
-
         var locomotion = GetComponent<VRLocomotion>();
         if (locomotion != null)
             locomotion.ResetDesktopLook();
+
+        AlignToRenderer(renderer);
     }
 
     Vector3 GetSpawnEyePosition()
@@ -121,14 +121,25 @@ public class VRRig : MonoBehaviour
         if (renderer == null || renderer.m_Asset == null)
             return;
 
-        Vector3 boundsCenterLocal = (renderer.m_Asset.boundsMin + renderer.m_Asset.boundsMax) * 0.5f;
+        Vector3 boundsCenterLocal = renderer.m_Asset.hasRuntimeViewCenter
+            ? renderer.m_Asset.runtimeViewCenter
+            : renderer.m_Asset.boundsMin * 0.5f + renderer.m_Asset.boundsMax * 0.5f;
         Vector3 boundsCenterWorld = renderer.transform.TransformPoint(boundsCenterLocal);
-        Vector3 lookDirection = boundsCenterWorld - GetSpawnEyePosition();
-        lookDirection.y = 0f;
-        if (lookDirection.sqrMagnitude < 0.0001f)
+        // Align the actual tracked head, not just the rig's nominal forward.
+        // Rotate around the eye so room-scale offsets do not move the viewpoint.
+        Transform head = xrCamera != null ? xrCamera.transform : transform;
+        Vector3 pivot = head.position;
+        Vector3 lookDirection = Vector3.ProjectOnPlane(boundsCenterWorld - pivot, Vector3.up);
+        Vector3 currentForward = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+        float targetLength = lookDirection.sqrMagnitude;
+        float forwardLength = currentForward.sqrMagnitude;
+        if (targetLength < 0.0001f || forwardLength < 0.0001f ||
+            float.IsNaN(targetLength) || float.IsInfinity(targetLength) ||
+            float.IsNaN(forwardLength) || float.IsInfinity(forwardLength))
             return;
 
-        transform.rotation = Quaternion.LookRotation(lookDirection.normalized, Vector3.up);
+        float yaw = Vector3.SignedAngle(currentForward, lookDirection, Vector3.up);
+        transform.RotateAround(pivot, Vector3.up, yaw);
     }
 
     void ApplyCameraOffset()

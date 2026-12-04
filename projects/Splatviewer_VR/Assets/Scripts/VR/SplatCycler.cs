@@ -269,9 +269,11 @@ public class SplatCycler : MonoBehaviour
     {
         if (loader == null || !loader.IsMovieReady) return;
         _moviePlaying = true;
-        _movieFrame = Mathf.Max(0, _currentIndex);
+        _movieFrame = Mathf.Clamp(_currentIndex, 0, loader.MovieFrameCount - 1);
         _movieTimer = 0f;
         loader.ShowMovieFrame(_movieFrame);
+        // Orient once at playback start, never during frame advancement.
+        if (_rig != null) _rig.ResetToSpawnPoint(loader.targetRenderer);
         Debug.Log($"[SplatCycler] Movie playback started at {movieFps} FPS ({loader.MovieFrameCount} frames)");
     }
 
