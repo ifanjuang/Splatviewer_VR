@@ -23,6 +23,14 @@ class Edge:
     b: int
     rest: float
     compliance: float
+    compression_gain: float = 0.
+
+@dataclass(frozen=True)
+class Attachment:
+    node: int
+    target: tuple
+    axes: tuple
+    compliance: tuple
 
 @dataclass(frozen=True)
 class Tet:
@@ -46,7 +54,7 @@ class ReferenceSolver:
         for e in self.edges:
             if not (0<=e.a<len(self.x) and 0<=e.b<len(self.x) and e.a!=e.b and
                     math.isfinite(e.rest) and e.rest>0 and
-                    math.isfinite(e.compliance) and e.compliance>=0):
+                    math.isfinite(e.compliance) and e.compliance>=0 and math.isfinite(e.compression_gain) and e.compression_gain>=0):
                 raise ValueError("Invalid edge")
 
         self.tets=[]
@@ -59,7 +67,7 @@ class ReferenceSolver:
                 raise ValueError("Degenerate or inverted rest tetrahedron")
             self.tets.append((ids,v,t.compliance))
 
-    def step(self, dt, gravity=None, forces=None, anchors=None, iterations=8, damping=4.):
+    def step(self, dt, gravity=None, forces=None, anchors=None, iterations=8, damping=4., attachments=()):
         if not math.isfinite(dt) or dt<=0 or type(iterations) is not int or iterations<1 or not math.isfinite(damping) or damping<0:
             raise ValueError("Invalid step")
         gravity = self.g0 if gravity is None else gravity
@@ -72,6 +80,16 @@ class ReferenceSolver:
             raise ValueError("Invalid input index")
         if any(self.w[i]!=0 for i in anchors):
             raise ValueError("Only kinematic nodes may be anchored")
+        attachments=tuple(attachments)
+        for a in attachments:
+            if type(a.node) is not int or not 0<=a.node<len(self.x) or self.w[a.node]==0:
+                raise ValueError("Invalid attachment node")
+            if len(a.axes)!=3 or len(a.compliance)!=3 or any(len(v)!=3 or not all(map(math.isfinite,v)) for v in (a.target,*a.axes)):
+                raise ValueError("Invalid attachment frame")
+            if any(abs(dot(u,v)-(1 if i==j else 0))>1e-6 for i,u in enumerate(a.axes) for j,v in enumerate(a.axes)):
+                raise ValueError("Attachment axes must be orthonormal")
+            if any(not math.isfinite(c) or c<0 for c in a.compliance):
+                raise ValueError("Invalid attachment compliance")
         old = self.x[:]
         g = sub(gravity,self.g0)
         for i,w in enumerate(self.w):
@@ -83,6 +101,7 @@ class ReferenceSolver:
             self.x[i]=add(self.x[i],mul(self.v[i],dt))
         lam=[0.]*len(self.edges)
         vl=[0.]*len(self.tets)
+        al=[[0.]*3 for _ in attachments]
         for _ in range(iterations):
             for j,e in enumerate(self.edges):
                 wa,wb=self.w[e.a],self.w[e.b]
@@ -98,7 +117,16 @@ class ReferenceSolver:
                 else:
                     n=mul(d,1/length)
                 alpha=e.compliance/(dt*dt)
-                dl=(-(length-e.rest)-alpha*lam[j])/(wa+wb+alpha)
+                c=length-e.rest
+                # C = strain displacement plus cubic compression term.
+                # This defines a nonlinear constraint energy C^2/(2*compliance).
+                derivative=1.
+                if c<0 and e.compression_gain:
+                    q=c/e.rest
+                    derivative=1+3*e.compression_gain*q*q
+                    c*=1+e.compression_gain*q*q
+                n=mul(n,derivative)
+                dl=(-c-alpha*lam[j])/((wa+wb)*derivative**2+alpha)
                 lam[j]+=dl
                 self.x[e.a]=add(self.x[e.a],mul(n,wa*dl))
                 self.x[e.b]=sub(self.x[e.b],mul(n,wb*dl))
@@ -112,5 +140,13 @@ class ReferenceSolver:
                 vl[j]+=dl
                 for i,g in zip(ids,grads):
                     self.x[i]=add(self.x[i],mul(g,self.w[i]*dl))
+            for j,a in enumerate(attachments):
+                i=a.node
+                for k,axis in enumerate(a.axes):
+                    c=dot(sub(self.x[i],a.target),axis)
+                    alpha=a.compliance[k]/(dt*dt)
+                    dl=(-c-alpha*al[j][k])/(self.w[i]+alpha)
+                    al[j][k]+=dl
+                    self.x[i]=add(self.x[i],mul(axis,self.w[i]*dl))
         self.v=[mul(sub(p,q),1/dt) for p,q in zip(self.x,old)]
         return tuple(self.x)
