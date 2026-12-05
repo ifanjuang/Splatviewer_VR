@@ -193,7 +193,7 @@ bool FSplatFaceResources::Submit_RenderThread(FRHICommandListImmediate& RHICmdLi
         FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32),Current.RegionCount),
         TEXT("SplatLab.RegionRejected"));
     FRDGBufferUAVRef RejectUAV=GraphBuilder.CreateUAV(Rejected);
-    AddClearUAVPass(GraphBuilder,RejectUAV,0u);
+    AddClearUAVPass(GraphBuilder,RejectUAV,0u,ERDGPassFlags::Compute);
     auto* P=GraphBuilder.AllocParameters<FSplatFaceTransformCS::FParameters>();
     P->FaceCount=Count;
     P->RegionCount=Current.RegionCount;
