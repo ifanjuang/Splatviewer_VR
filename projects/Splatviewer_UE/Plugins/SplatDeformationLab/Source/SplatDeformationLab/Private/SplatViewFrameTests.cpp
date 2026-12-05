@@ -1,0 +1,141 @@
+#include "SplatViewFrame.h"
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#include "Misc/App.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
+#include "RenderingThread.h"
+#include "RHIGPUReadback.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSplatViewFrameRDGTest,
+    "Splatviewer.Physics.RDGViewFrame",
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSplatViewFrameRDGTest::RunTest(const FString& Parameters)
+{
+    if (!FApp::CanEverRender() || GMaxRHIFeatureLevel<ERHIFeatureLevel::SM6)
+    {
+        AddError(TEXT("RDG qualification requires a real SM6 rendering device; do not use -NullRHI"));
+        return false;
+    }
+    struct FResult
+    {
+        FString Error;
+        bool bContract=false;
+        TArray<uint32> Keys[2];
+        TArray<uint32> Values[2];
+    } Result;
+    ENQUEUE_RENDER_COMMAND(SplatLabViewFrameQualification)(
+        [&Result](FRHICommandListImmediate& RHICmdList)
+    {
+        constexpr uint32 N=257;
+        FSplatFaceResources Resources;
+        TArray<int32> Owners;
+        Owners.Init(-1,N); Owners[0]=0; Owners[256]=0;
+        FString& Error=Result.Error;
+        if (!Resources.Begin_RenderThread(RHICmdList,1,Owners,1,Error)) return;
+
+        FSplatPackedRest Rest;
+        Rest.BindingId=Resources.GetBindingId_RenderThread(1);
+        Rest.Generation=1; Rest.SplatCount=N;
+        {
+            TArray<uint16> Pos;
+            Pos.Init(0,3*N); Pos[3]=65535;
+            const TArray<FVector4f> Mins={FVector4f(0,0,10,0),FVector4f(-60,0,30,0)};
+            const TArray<FVector4f> Maxs={FVector4f(100,0,10,0),FVector4f(-60,0,30,0)};
+            FRDGBuilder Graph(RHICmdList);
+            FRDGBufferRef PB=Graph.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint16),Pos.Num()),TEXT("SplatLab.TestPacked"));
+            FRDGBufferRef LB=Graph.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f),2),TEXT("SplatLab.TestMins"));
+            FRDGBufferRef HB=Graph.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(FVector4f),2),TEXT("SplatLab.TestMaxs"));
+            Graph.QueueBufferUpload(PB,Pos.GetData(),Pos.Num()*sizeof(uint16),ERDGInitialDataFlags::None);
+            Graph.QueueBufferUpload(LB,Mins.GetData(),2*sizeof(FVector4f),ERDGInitialDataFlags::None);
+            Graph.QueueBufferUpload(HB,Maxs.GetData(),2*sizeof(FVector4f),ERDGInitialDataFlags::None);
+            Graph.QueueBufferExtraction(PB,&Rest.Positions);
+            Graph.QueueBufferExtraction(LB,&Rest.ChunkMins);
+            Graph.QueueBufferExtraction(HB,&Rest.ChunkMaxs);
+            Graph.Execute();
+        }
+        TArray<FSplatFaceFrame> Faces={
+            {FVector4f(0,0,0,1),FVector4f(0,0,.5f,0),
+            FVector4f(1,0,0,0),FVector4f(0,1,0,0),FVector4f(0,0,1,0)}
+        };
+        FSplatFrameTransform Transform;
+        if (!Resources.Submit_RenderThread(RHICmdList,1,1,Faces,Transform,Error)) return;
+        FSplatViewFrame Family;
+        FSplatPackedRest WrongRest=Rest; WrongRest.BindingId=FGuid::NewGuid();
+        FString ExpectedError;
+        bool bContract=!Family.Latch_RenderThread(Resources,1,1,WrongRest,2,ExpectedError);
+        if (!Family.Latch_RenderThread(Resources,1,1,Rest,2,Error)) return;
+        FSplatFaceSnapshot First;
+        bContract=Family.GetSnapshot_RenderThread(First) && bContract;
+        for (int32 Eye=0;Eye<2;++Eye)
+        {
+            // Advance mechanics BETWEEN the eye graphs. The family must retain
+            // the first frame; a newly acquired step must not leak into eye 1.
+            if (Eye==1)
+            {
+                Faces[0].CurrentOrigin.Z=1.f;
+                if (!Resources.Submit_RenderThread(RHICmdList,1,2,Faces,Transform,Error)) return;
+                bContract=!Family.Latch_RenderThread(Resources,1,2,Rest,2,ExpectedError) && bContract;
+            }
+            FRHIGPUBufferReadback KeyReadback(TEXT("SplatLab.TestKeys"));
+            FRHIGPUBufferReadback ValueReadback(TEXT("SplatLab.TestValues"));
+            {
+                FRDGBuilder Graph(RHICmdList);
+                FSplatViewDepthKeys Out,Duplicate;
+                const FVector4f Depth(1,0,0,20.f*Eye);
+                if (!Family.AddDepthKeys_RenderThread(Graph,Eye,Depth,Out,Error)) return;
+                bContract=Family.Matches_RenderThread(Graph,Eye,Out) &&
+                    !Family.Matches_RenderThread(Graph,1-Eye,Out) &&
+                    !Family.AddDepthKeys_RenderThread(Graph,Eye,Depth,Duplicate,ExpectedError) && bContract;
+                FSplatViewDepthKeys Stale=Out; Stale.Ticket.Step++;
+                bContract=!Family.Matches_RenderThread(Graph,Eye,Stale) && bContract;
+                bContract=Out.Ticket.Step==1 && Out.Ticket.BindingId==Rest.BindingId && bContract;
+                AddEnqueueCopyPass(Graph,&KeyReadback,Out.Keys,N*sizeof(uint32));
+                AddEnqueueCopyPass(Graph,&ValueReadback,Out.Values,N*sizeof(uint32));
+                Graph.Execute();
+            }
+            RHICmdList.BlockUntilGPUIdle();
+            RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
+            if (!KeyReadback.IsReady() || !ValueReadback.IsReady())
+            { Error=TEXT("Depth key readback unavailable"); return; }
+            Result.Keys[Eye].SetNumUninitialized(N);
+            Result.Values[Eye].SetNumUninitialized(N);
+            const void* Data=KeyReadback.Lock(N*sizeof(uint32));
+            if (!Data) { Error=TEXT("Key readback failed"); return; }
+            FMemory::Memcpy(Result.Keys[Eye].GetData(),Data,N*sizeof(uint32)); KeyReadback.Unlock();
+            Data=ValueReadback.Lock(N*sizeof(uint32));
+            if (!Data) { Error=TEXT("Value readback failed"); return; }
+            FMemory::Memcpy(Result.Values[Eye].GetData(),Data,N*sizeof(uint32)); ValueReadback.Unlock();
+        }
+        FSplatFaceSnapshot Last;
+        Result.bContract=Family.GetSnapshot_RenderThread(Last) &&
+            Last.BindingId==First.BindingId && Last.Step==1 && Last.AffineRows==First.AffineRows && bContract;
+        Resources.Reset_RenderThread();
+    });
+    FlushRenderingCommands();
+    if (!Result.Error.IsEmpty()) { AddError(Result.Error); return false; }
+    TestTrue(TEXT("Family identity, view identity and latched frame"),Result.bContract);
+    const auto Key=[](float Z)
+    {
+        if (Z<=0) return MAX_uint32;
+        float Negative=-Z; uint32 Bits;
+        FMemory::Memcpy(&Bits,&Negative,sizeof(Bits)); return ~Bits;
+    };
+    for (int32 Eye=0;Eye<2;++Eye)
+    {
+        if (Result.Keys[Eye].Num()!=257 || Result.Values[Eye].Num()!=257)
+        { AddError(TEXT("Unexpected readback size")); return false; }
+        TestEqual(TEXT("Bound center"),Result.Keys[Eye][0],Key(50.f+20.f*Eye));
+        TestEqual(TEXT("Unbound center"),Result.Keys[Eye][1],Key(100.f+20.f*Eye));
+        TestEqual(TEXT("Behind-camera sentinel"),Result.Keys[Eye][2],Key(20.f*Eye));
+        TestEqual(TEXT("Second packed chunk"),Result.Keys[Eye][256],Key(-10.f+20.f*Eye));
+        TestTrue(TEXT("Far to near order"),Result.Keys[Eye][1]<Result.Keys[Eye][0]);
+        bool bIDs=true;
+        for (int32 I=0;I<257;++I) bIDs=bIDs && Result.Values[Eye][I]==static_cast<uint32>(I);
+        TestTrue(TEXT("Packed values preserve identity"),bIDs);
+    }
+    return true;
+}
+#endif
