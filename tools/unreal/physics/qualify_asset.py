@@ -204,6 +204,7 @@ def run(manifest,out,*,rasterize=None,log=None):
         report=dict(schema='gs.qualify_report.v1',accepted=bool(fit.accepted),mode=fit.mode,
             calibration=fit.reports,source_image_hw=hw,raster_hw=rhw,source_K=K0.tolist(),target_K=K1.tolist(),
             input_sha256=hashes,source_identity='caller_declared_not_proven',policy=policy,
+            geometry_kind=m['geometry_kind'],target_scale_lock=lock,
             gaussian_count=len(g.means),depth_admitted=int(evidence.valid.sum()),
             calibration_pixels=int((confidence>0).sum()),runtime_cache=False,
             renderer='mock' if rasterize is not None else 'gsplat',binding_count=0)
