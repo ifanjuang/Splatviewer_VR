@@ -3,6 +3,7 @@ param(
  [Parameter(Mandatory)][ValidateSet('guwinston','opensplat4d','nanogs')][string]$Candidate,
  [Parameter(Mandatory)][string]$LabRoot,
  [switch]$WithBindingMapping,
+ [switch]$WithDeformationLab,
  [string]$PythonExe='python'
 )
 $ErrorActionPreference='Stop'
@@ -33,6 +34,9 @@ $descriptor=@(Get-ChildItem -LiteralPath $pluginSource -Filter '*.uplugin' -File
 if ($descriptor.Count -ne 1) { throw 'Expected one plugin descriptor' }
 $plugins=Join-Path $project 'Plugins'
 New-Item -ItemType Directory -Path $plugins | Out-Null
+if ($WithDeformationLab) {
+ Copy-Item -LiteralPath (Join-Path $source 'Plugins/SplatDeformationLab') -Destination $plugins -Recurse
+}
 $pluginDest=Join-Path $plugins $descriptor[0].BaseName
 New-Item -ItemType Directory -Path $pluginDest | Out-Null
 Get-ChildItem -LiteralPath $pluginSource -Force | Where-Object { $_.Name -notin @('.git','Binaries','Intermediate','Saved','DerivedDataCache') } | Copy-Item -Destination $pluginDest -Recurse -Force
@@ -43,6 +47,9 @@ if ($WithBindingMapping) {
 $projectFile=Join-Path $project 'Splatviewer.uproject'
 $p=Get-Content $projectFile -Raw | ConvertFrom-Json
 $p.Plugins=@($p.Plugins | Where-Object Name -ne $descriptor[0].BaseName)+@([pscustomobject]@{Name=$descriptor[0].BaseName;Enabled=$true})
+if ($WithDeformationLab) {
+ $p.Plugins=@($p.Plugins | Where-Object Name -ne 'SplatDeformationLab')+@([pscustomobject]@{Name='SplatDeformationLab';Enabled=$true})
+}
 [IO.File]::WriteAllText($projectFile,($p | ConvertTo-Json -Depth 20),[Text.UTF8Encoding]::new($false))
 $c | ConvertTo-Json -Depth 10 | Set-Content (Join-Path $dest 'candidate.json') -Encoding UTF8
 Write-Output $projectFile
