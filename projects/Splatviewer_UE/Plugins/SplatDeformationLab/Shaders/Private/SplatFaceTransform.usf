@@ -1,9 +1,12 @@
 #include "/Engine/Public/Platform.ush"
 
 StructuredBuffer<float4> FaceFrames;
+StructuredBuffer<uint> FaceRegions;
+RWStructuredBuffer<uint> RegionRejected;
 RWStructuredBuffer<float4> OutAffineRows;
 RWStructuredBuffer<uint> OutValidFaces;
 uint FaceCount;
+uint RegionCount;
 float SourceScale;
 float3 SourceTranslation;
 float3 SourceRotation0;
@@ -12,6 +15,27 @@ float3 SourceRotation2;
 
 // Mathematical column-vector matrices; source camera meters -> UE local cm.
 static const float3x3 A = float3x3(0,0,1, 1,0,0, 0,-1,0);
+
+// Conservative spectral norm bounds, no SVD per face.
+// ||F||_2 <= sqrt(||F||_1 ||F||_inf); the same bound on inverse
+// implies a lower bound on the smallest singular value.
+float NormUpper(float3x3 M)
+{
+    float3 a=abs(M[0]), b=abs(M[1]), c=abs(M[2]);
+    float3 col=a+b+c;
+    float3 row=float3(a.x+a.y+a.z,b.x+b.y+b.z,c.x+c.y+c.z);
+    return sqrt(max(col.x,max(col.y,col.z))*max(row.x,max(row.y,row.z)));
+}
+
+bool WithinStretch(float3x3 F, float detF)
+{
+    if (!isfinite(detF) || detF <= 0.000001) return false;
+    float upper=NormUpper(F);
+    if (!isfinite(upper) || upper>19.999f) return false;
+    float3x3 cof=float3x3(cross(F[1],F[2]),cross(F[2],F[0]),cross(F[0],F[1]));
+    float invUpper=NormUpper(transpose(cof)/detF);
+    return isfinite(invUpper) && invUpper<=19.999f;
+}
 
 [numthreads(64,1,1)]
 void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
@@ -35,7 +59,7 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
         all(isfinite(f0)) && all(isfinite(f1)) && all(isfinite(f2)))
     {
         float detF = determinant(F);
-        if (isfinite(detF) && detF > 0.000001)
+        if (WithinStretch(F,detF))
         {
             float3x3 M = mul(A,transpose(R));
             // Rest identity is exact, even with a nonidentity correspondence.
@@ -56,4 +80,8 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
     OutAffineRows[3u*i+1u] = float4(J[1], b.y);
     OutAffineRows[3u*i+2u] = float4(J[2], b.z);
     OutValidFaces[i] = valid;
+    if (valid==0u && FaceRegions[i]<RegionCount)
+    {
+        InterlockedOr(RegionRejected[FaceRegions[i]],1u);
+    }
 }

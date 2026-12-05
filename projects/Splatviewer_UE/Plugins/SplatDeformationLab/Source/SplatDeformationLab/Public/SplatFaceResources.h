@@ -23,6 +23,7 @@ struct FSplatFrameTransform
     FVector3f Translation = FVector3f::ZeroVector;
     FVector3f RotationRows[3] = { FVector3f(1,0,0), FVector3f(0,1,0), FVector3f(0,0,1) };
     bool IsValid() const;
+    bool SameCalibration(const FSplatFrameTransform& Other) const;
 };
 
 // Immutable snapshot owns pooled resources. It is not a GPU fence/readiness claim.
@@ -34,15 +35,18 @@ struct FSplatFaceSnapshot
     uint64 Step = 0;
     uint32 SplatCount = 0;
     uint32 FaceCount = 0;
+    uint32 RegionCount = 0;
     TRefCountPtr<FRDGPooledBuffer> Owners;
     TRefCountPtr<FRDGPooledBuffer> AffineRows;
     TRefCountPtr<FRDGPooledBuffer> ValidFaces;
+    // 0=never qualified/rest, 1=fresh, >=2=held (consecutive held submissions + 1).
+    TRefCountPtr<FRDGPooledBuffer> FaceStates;
 
     bool Matches(uint64 InGeneration, uint64 InStep) const
     {
         return Generation != 0 && Generation == InGeneration && Step == InStep &&
             SplatCount > 0 && FaceCount > 0 && Owners.IsValid() &&
-            AffineRows.IsValid() && ValidFaces.IsValid();
+            AffineRows.IsValid() && ValidFaces.IsValid() && FaceStates.IsValid();
     }
 };
 
@@ -56,7 +60,8 @@ class SPLATDEFORMATIONLAB_API FSplatFaceResources
 {
 public:
     bool Begin_RenderThread(FRHICommandListImmediate& RHICmdList, uint64 Generation,
-        TConstArrayView<int32> PackedOwners, uint32 FaceCount, FString& Error);
+        TConstArrayView<int32> PackedOwners, uint32 FaceCount, FString& Error,
+        TConstArrayView<uint32> FaceRegions = {});
     bool Submit_RenderThread(FRHICommandListImmediate& RHICmdList, uint64 Generation,
         uint64 Step, TConstArrayView<FSplatFaceFrame> Faces,
         const FSplatFrameTransform& Transform, FString& Error);
@@ -65,5 +70,8 @@ public:
 
 private:
     uint64 HighestGeneration = 0;
+    TRefCountPtr<FRDGPooledBuffer> RegionIds;
+    FSplatFrameTransform LockedTransform;
+    bool bHasLockedTransform = false;
     FSplatFaceSnapshot Current;
 };
