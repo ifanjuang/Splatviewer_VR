@@ -4,6 +4,9 @@
 #include "RenderGraphUtils.h"
 #include "ShaderParameterStruct.h"
 #include "RenderingThread.h"
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
+#include "SplatLabRadixBridge.h"
+#endif
 
 namespace
 {
@@ -38,6 +41,23 @@ public:
     }
 };
 IMPLEMENT_GLOBAL_SHADER(FSplatDepthKeysCS,"/Plugin/SplatDeformationLab/Private/SplatDepthKeys.usf","MainCS",SF_Compute);
+
+class FSplatSortedPrefixCS : public FGlobalShader
+{
+    DECLARE_GLOBAL_SHADER(FSplatSortedPrefixCS);
+    SHADER_USE_PARAMETER_STRUCT(FSplatSortedPrefixCS,FGlobalShader);
+public:
+    BEGIN_SHADER_PARAMETER_STRUCT(FParameters,)
+        SHADER_PARAMETER(uint32,SplatCount)
+        SHADER_PARAMETER_RDG_BUFFER_SRV(Buffer<uint>,SortedKeys)
+        SHADER_PARAMETER_RDG_BUFFER_UAV(RWBuffer<uint>,OutCount)
+    END_SHADER_PARAMETER_STRUCT()
+    static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& Parameters)
+    {
+        return IsFeatureLevelSupported(Parameters.Platform,ERHIFeatureLevel::SM6);
+    }
+};
+IMPLEMENT_GLOBAL_SHADER(FSplatSortedPrefixCS,"/Plugin/SplatDeformationLab/Private/SplatSortedPrefix.usf","MainCS",SF_Compute);
 
 bool FiniteAffine(const FMatrix44f& M)
 {
@@ -94,6 +114,8 @@ bool FSplatViewFrame::Latch_RenderThread(const FSplatFaceResources& Resources,
     Placement=LocalToWorld;
     ViewTokens.SetNum(ViewCount);
     ViewTransforms.Init(FMatrix44f::Identity,ViewCount);
+    SortedViews.Init(false,ViewCount);
+    SortedCounts.Init(nullptr,ViewCount);
     return true;
 }
 
@@ -168,6 +190,57 @@ bool FSplatViewFrame::AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder,int32 
     Out.Graph=&GraphBuilder;
     Out.Keys=Keys; Out.Values=Values; Out.Count=N; Out.LocalToView=LocalToView;
     return true;
+}
+
+bool FSplatViewFrame::SupportsRadix_RenderThread()
+{
+    check(IsInRenderingThread());
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
+    return SplatLabRadixBridge::IsSupported_RenderThread();
+#else
+    return false;
+#endif
+}
+
+bool FSplatViewFrame::AddSortedDepth_RenderThread(FRDGBuilder& GraphBuilder,int32 ViewIndex,
+    const FMatrix44f& WorldToView,FSplatSortedDepth& Out,FString& Error)
+{
+    check(IsInRenderingThread());
+    Out=FSplatSortedDepth{};
+    Error.Reset();
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
+    if (!SupportsRadix_RenderThread())
+    { Error=TEXT("Pinned radix bridge unsupported on this RHI"); return false; }
+    FSplatViewDepthKeys Depth;
+    if (!AddDepthKeys_RenderThread(GraphBuilder,ViewIndex,WorldToView,Depth,Error)) return false;
+    if (!SplatLabRadixBridge::Enqueue_RenderThread(GraphBuilder,Depth.Keys,Depth.Values,Depth.Count))
+    { Error=TEXT("Pinned radix rejected the depth streams; abandon this view"); return false; }
+    FRDGBufferDesc Desc=FRDGBufferDesc::CreateBufferDesc(sizeof(uint32),1);
+    Desc.Usage |= EBufferUsageFlags::ShaderResource | EBufferUsageFlags::UnorderedAccess;
+    FRDGBufferRef Count=GraphBuilder.CreateBuffer(Desc,TEXT("SplatLab.UsableCenterCount"));
+    auto* P=GraphBuilder.AllocParameters<FSplatSortedPrefixCS::FParameters>();
+    P->SplatCount=Depth.Count;
+    P->SortedKeys=GraphBuilder.CreateSRV(FRDGBufferSRVDesc(Depth.Keys,PF_R32_UINT));
+    P->OutCount=GraphBuilder.CreateUAV(FRDGBufferUAVDesc(Count,PF_R32_UINT));
+    TShaderMapRef<FSplatSortedPrefixCS> Shader(GetGlobalShaderMap(GMaxRHIFeatureLevel));
+    FComputeShaderUtils::AddPass(GraphBuilder,RDG_EVENT_NAME("SplatLab.SortedPrefix"),
+        ERDGPassFlags::Compute,Shader,P,FIntVector(1,1,1));
+    SortedViews[ViewIndex]=true;
+    SortedCounts[ViewIndex]=Count;
+    Out.Sorted=Depth; Out.CountBuffer=Count;
+    return true;
+#else
+    Error=TEXT("Prepare the lab with -WithRadixBridge"); return false;
+#endif
+}
+
+bool FSplatViewFrame::MatchesSorted_RenderThread(const FRDGBuilder& GraphBuilder,int32 ViewIndex,
+    const FMatrix44f& WorldToView,const FSplatSortedDepth& Result) const
+{
+    check(IsInRenderingThread());
+    return ViewTokens.IsValidIndex(ViewIndex) && SortedViews[ViewIndex] &&
+        Result.CountBuffer && Result.CountBuffer==SortedCounts[ViewIndex] &&
+        Matches_RenderThread(GraphBuilder,ViewIndex,WorldToView,Result.Sorted);
 }
 
 bool FSplatViewFrame::Matches_RenderThread(const FRDGBuilder& GraphBuilder,int32 ViewIndex,
