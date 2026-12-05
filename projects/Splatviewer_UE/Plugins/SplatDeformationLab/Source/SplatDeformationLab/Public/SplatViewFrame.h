@@ -48,6 +48,15 @@ struct FSplatViewDepthKeys
     FMatrix44f LocalToView = FMatrix44f::Identity;
 };
 
+// Sorted prefix is usable center depth only, NOT full frustum/alpha visibility.
+// Keys and Values alias the in-place four-pass radix result. CountBuffer is
+// one R32_UINT element; consume in the same graph with no CPU readback.
+struct FSplatSortedDepth
+{
+    FSplatViewDepthKeys Sorted;
+    FRDGBufferRef CountBuffer = nullptr;
+};
+
 // One object, one family, render thread. A successful latch is immutable.
 // The scene adapter must construct one instance per view family and retain
 // it through both view graphs. It must not latch again halfway through stereo.
@@ -67,6 +76,12 @@ public:
     bool AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder, int32 ViewIndex,
         const FMatrix44f& WorldToView, FSplatViewDepthKeys& Out, FString& Error);
 
+    static bool SupportsRadix_RenderThread();
+    bool AddSortedDepth_RenderThread(FRDGBuilder& GraphBuilder, int32 ViewIndex,
+        const FMatrix44f& WorldToView, FSplatSortedDepth& Out, FString& Error);
+    bool MatchesSorted_RenderThread(const FRDGBuilder& GraphBuilder, int32 ViewIndex,
+        const FMatrix44f& WorldToView, const FSplatSortedDepth& Result) const;
+
     bool Matches_RenderThread(const FRDGBuilder& GraphBuilder,
         int32 ViewIndex, const FMatrix44f& WorldToView, const FSplatViewDepthKeys& Result) const;
 
@@ -81,4 +96,8 @@ private:
     FMatrix44f Placement = FMatrix44f::Identity;
     TArray<FGuid> ViewTokens;
     TArray<FMatrix44f> ViewTransforms;
+    TBitArray<> SortedViews;
+    // Graph-local identity checks only; these non-owning pointers must never
+    // be dereferenced after graph execution.
+    TArray<FRDGBufferRef> SortedCounts;
 };
