@@ -152,6 +152,7 @@ bool FSplatFaceResources::Begin_RenderThread(FRHICommandListImmediate& RHICmdLis
     {
         Error=TEXT("Owner buffer extraction failed"); return false;
     }
+    Current.BindingId=FGuid::NewGuid();
     Current.Generation=Generation;
     Current.SplatCount=static_cast<uint32>(PackedOwners.Num());
     Current.FaceCount=FaceCount;
@@ -262,6 +263,12 @@ bool FSplatFaceResources::Acquire_RenderThread(uint64 Generation,uint64 Step,FSp
     if (!Current.Matches(Generation,Step) || Step==0) return false;
     Out=Current;
     return true;
+}
+
+FGuid FSplatFaceResources::GetBindingId_RenderThread(uint64 Generation) const
+{
+    check(IsInRenderingThread());
+    return Generation!=0 && Current.Generation==Generation ? Current.BindingId : FGuid{};
 }
 
 void FSplatFaceResources::Reset_RenderThread()
