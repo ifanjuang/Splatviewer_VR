@@ -67,7 +67,8 @@ def calibrate(source_z, target_z, source_K, target_K, confidence, regions, *,
         ok=bool(np.isfinite(pred).all() and np.all(pred[:,2]>0) and scale_limits[0]<=s<=scale_limits[1] and angle<=max_rotation_deg and np.linalg.norm(t)<=max_translation_m and e<=max_error_m and p<=max_reprojection_px and region_ok)
         reports[name]={'accepted':ok,'p90_m':e,'p90_px':p,'rotation_deg':angle,'translation_m':float(np.linalg.norm(t)),'regions':region_reports,'train_count':int(train.sum()),'test_count':int(test.sum())}
         score=max(e/max_error_m,p/max_reprojection_px)
-        if ok and (best is None or score<.8*best[0]): best=(score,name,s,R,t)
+        # Require a meaningful absolute improvement in normalized validation error, too.
+        if ok and (best is None or (score<.8*best[0] and best[0]-score>=.01)): best=(score,name,s,R,t)
     if best is None:
         reports['reason']='validation_failed'; return reject()
     _,name,s,R,t=best

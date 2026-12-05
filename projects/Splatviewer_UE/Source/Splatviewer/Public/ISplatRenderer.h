@@ -29,6 +29,8 @@ struct FSplatLoadRequest {
  double UniformSourceScale = 1.0;
  // Placement translation is in Unreal centimeters.
  FTransform Placement = FTransform::Identity;
+ // Optional experimental CPU binding validation, not a request to enable GPU deformation.
+ FString BindingPhysicsPath;
 };
 struct FSplatRendererStatus {
  ESplatLoadState State = ESplatLoadState::Idle;

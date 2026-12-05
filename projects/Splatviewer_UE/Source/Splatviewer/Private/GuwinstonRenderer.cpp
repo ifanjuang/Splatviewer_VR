@@ -2,6 +2,10 @@
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformMisc.h"
+#include "SapiensPhysicsRuntimeAsset.h"
 #if SPLATVIEWER_WITH_GUWINSTON
 #include "GaussianSplatActor.h"
 #include "GaussianSplatAsset.h"
@@ -38,6 +42,30 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  if (!A) return Fail(TEXT("Actor creation failed"));
  Actor=A;
  auto* Asset=NewObject<UGaussianSplatAsset>(A, NAME_None, RF_Transient);
+#if defined(SPLATVIEWER_GUWINSTON_BINDING_MAPPING)
+ FString VerifiedSha;
+ int64 VerifiedSize=-1;
+ FDateTime VerifiedTime;
+ if (!Request.BindingPhysicsPath.IsEmpty()) {
+  // Diagnostic import only. Release the temporary PLY bytes before the
+  // upstream loader allocates its streams. Larger assets remain static.
+  const int64 Size=IFileManager::Get().FileSize(*Request.AbsolutePath);
+  const FDateTime Time=IFileManager::Get().GetTimeStamp(*Request.AbsolutePath);
+  TArray<uint8> Bytes;
+  FSHA256Signature Signature{};
+  if (Size>0 && Size<MAX_int32 && FFileHelper::LoadFileToArray(Bytes,*Request.AbsolutePath)
+      && Bytes.Num()==Size && FPlatformMisc::GetSHA256Signature(Bytes.GetData(),static_cast<uint32>(Bytes.Num()),Signature)) {
+   VerifiedSha=Signature.ToString();
+   VerifiedSize=Size; VerifiedTime=Time;
+   Asset->EnableLabSourceMapping(true);
+  } else {
+   UE_LOG(LogTemp,Warning,TEXT("Binding diagnostics unavailable: source SHA256 could not be verified; retaining static rendering"));
+  }
+ }
+#else
+ if (!Request.BindingPhysicsPath.IsEmpty())
+  UE_LOG(LogTemp,Warning,TEXT("Binding diagnostics require the pinned Guwinston source mapping patch; retaining static rendering"));
+#endif
  if (!Asset->LoadFromPly(Request.AbsolutePath) || !Asset->IsLoaded()) {
   Unload(); return Fail(TEXT("PLY import failed"));
  }
@@ -45,6 +73,29 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  SetPlacement(Request.Placement);
  A->SetGaussianSplatAsset(Asset);
  Status.SplatCount=Asset->SplatCount;
+#if defined(SPLATVIEWER_GUWINSTON_BINDING_MAPPING)
+ if (!VerifiedSha.IsEmpty()) {
+  const TArray<int32> PackedToSource=Asset->TakeLabPackedToSource();
+  FSapiensPhysicsRuntimeAsset Physics;
+  FGaussianSurfaceBindings Bindings;
+  FString Error;
+  if (IFileManager::Get().FileSize(*Request.AbsolutePath)!=VerifiedSize ||
+      IFileManager::Get().GetTimeStamp(*Request.AbsolutePath)!=VerifiedTime) {
+   Error=TEXT("Source changed during import");
+  } else if (Physics.LoadFromFile(Request.BindingPhysicsPath,Error)
+      && Bindings.Load(Physics,VerifiedSha,Asset->SplatCount,Error)
+      && Bindings.BuildRendererOrder(PackedToSource,DiagnosticPackedOwners,Error)) {
+   DiagnosticSimilarity=Bindings.GetSimilarity();
+   UE_LOG(LogTemp,Display,TEXT("Binding diagnostics: %d/%d bound; CPU packed-order buffer %lld bytes; GPU deformation not enabled"),
+       Bindings.GetBoundCount(),Bindings.Num(),static_cast<long long>(DiagnosticPackedOwners.Num())*sizeof(int32));
+  }
+  if (!Error.IsEmpty()) {
+   DiagnosticPackedOwners.Reset();
+   UE_LOG(LogTemp,Warning,TEXT("Binding diagnostics rejected: %s; retaining static rendering"),*Error);
+  }
+  Asset->EnableLabSourceMapping(false);
+ }
+#endif
  // Upstream exposes no GPU completion notification. Do not claim GPU readiness.
  Status.State=ESplatLoadState::Submitted;
  Status.Phase=ESplatLoadPhase::Uploading;
@@ -62,6 +113,8 @@ bool FGuwinstonRenderer::SetPlacement(const FTransform& Placement) {
 }
 void FGuwinstonRenderer::Unload() {
  check(IsInGameThread());
+ DiagnosticPackedOwners.Reset();
+ DiagnosticSimilarity=FGaussianBindingSimilarity{};
  if (Actor.IsValid()) { Actor->Destroy(); Actor.Reset(); ReleaseFence.BeginFence(); }
  ++Status.RequestId; // invalidate all previous resource generations immediately
  Status.State=ESplatLoadState::Unloading;

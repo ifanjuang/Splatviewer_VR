@@ -1,9 +1,12 @@
 [CmdletBinding()]
 param(
  [Parameter(Mandatory)][ValidateSet('guwinston','opensplat4d','nanogs')][string]$Candidate,
- [Parameter(Mandatory)][string]$LabRoot
+ [Parameter(Mandatory)][string]$LabRoot,
+ [switch]$WithBindingMapping,
+ [string]$PythonExe='python'
 )
 $ErrorActionPreference='Stop'
+if ($WithBindingMapping -and $Candidate -ne 'guwinston') { throw 'Binding mapping is qualified only for the pinned Guwinston source patch' }
 $source=(Resolve-Path "$PSScriptRoot/../../projects/Splatviewer_UE").Path
 $manifest=Get-Content "$source/RendererCandidates.json" -Raw | ConvertFrom-Json
 $c=$manifest.candidates | Where-Object id -eq $Candidate
@@ -22,7 +25,7 @@ $actual=(& git -C $checkout rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $actual -ne $c.commit) { throw 'Revision mismatch' }
 $project=Join-Path $dest 'project'
 New-Item -ItemType Directory -Path $project | Out-Null
-foreach ($item in @('Splatviewer.uproject','Source','Config')) {
+foreach ($item in @('Splatviewer.uproject','Source','Config','Shaders')) {
  Copy-Item -LiteralPath (Join-Path $source $item) -Destination $project -Recurse
 }
 $pluginSource=Join-Path $checkout $c.pluginPath
@@ -33,6 +36,10 @@ New-Item -ItemType Directory -Path $plugins | Out-Null
 $pluginDest=Join-Path $plugins $descriptor[0].BaseName
 New-Item -ItemType Directory -Path $pluginDest | Out-Null
 Get-ChildItem -LiteralPath $pluginSource -Force | Where-Object { $_.Name -notin @('.git','Binaries','Intermediate','Saved','DerivedDataCache') } | Copy-Item -Destination $pluginDest -Recurse -Force
+if ($WithBindingMapping) {
+ & $PythonExe "$PSScriptRoot/physics/patch_guwinston_mapping.py" $pluginDest
+ if ($LASTEXITCODE -ne 0) { throw 'Pinned binding-mapping patch failed; discard this lab copy' }
+}
 $projectFile=Join-Path $project 'Splatviewer.uproject'
 $p=Get-Content $projectFile -Raw | ConvertFrom-Json
 $p.Plugins=@($p.Plugins | Where-Object Name -ne $descriptor[0].BaseName)+@([pscustomobject]@{Name=$descriptor[0].BaseName;Enabled=$true})

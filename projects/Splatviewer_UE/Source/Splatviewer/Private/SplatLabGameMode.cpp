@@ -17,6 +17,8 @@ void ASplatLabGameMode::StartPlay() {
 
  FString AppearancePath;
  FString SplatPath;
+ FString BindingPhysicsPath;
+ FParse::Value(FCommandLine::Get(),TEXT("BindingPhysics="),BindingPhysicsPath);
  const bool bHasAppearance=FParse::Value(
   FCommandLine::Get(),TEXT("Appearance="),AppearancePath
  );
@@ -25,6 +27,7 @@ void ASplatLabGameMode::StartPlay() {
  );
 
  if (bHasAppearance) {
+  if (!BindingPhysicsPath.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("-BindingPhysics currently supports direct -Splat diagnostics only"));
   if (bHasSplat) {
    UE_LOG(
     LogTemp,
@@ -80,6 +83,7 @@ void ASplatLabGameMode::StartPlay() {
 
   FSplatLoadRequest Request;
   Request.AbsolutePath=FPaths::ConvertRelativePathToFull(SplatPath);
+  if (!BindingPhysicsPath.IsEmpty()) Request.BindingPhysicsPath=FPaths::ConvertRelativePathToFull(BindingPhysicsPath);
   if (!Renderer->BeginLoad(Request)) {
    UE_LOG(LogTemp,Error,TEXT("Splat lab load failed: %s"),*Renderer->GetStatus().Error);
   } else {
