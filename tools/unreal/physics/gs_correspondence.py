@@ -5,17 +5,26 @@ nearest-neighbor fallback; rejected samples retain their original positions.
 from dataclasses import dataclass
 import numpy as np
 
+STATUS = ("invalid","projection","no_observation","low_evidence","observed_distance","shell","semantic","no_face","ray_miss","anatomy","body_offset","normal","body")
+STATUS_ID = {name: i for i, name in enumerate(STATUS)}
+_STATUS_NAMES = np.asarray(STATUS, dtype='<U24')
+
 @dataclass(frozen=True)
 class Result:
     centers_m: np.ndarray
     face_ids: np.ndarray
     barycentric: np.ndarray
     confidence: np.ndarray
-    status: np.ndarray
+    status_code: np.ndarray
+
+    @property
+    def status(self):
+        """Compatibility/debug view; allocates strings only if requested."""
+        return _STATUS_NAMES[self.status_code]
 
     def counts(self):
-        keys, counts = np.unique(self.status, return_counts=True)
-        return dict(zip(keys.tolist(), counts.tolist()))
+        counts = np.bincount(self.status_code, minlength=len(STATUS))
+        return {name: int(n) for name, n in zip(STATUS, counts) if n}
 
 
 def camera(K):
@@ -78,18 +87,18 @@ def associate(centers, source_K, target_K, source_hw, scale, rotation, translati
     index[xy[:,1],xy[:,0]]=np.arange(n)
     q=scale*(p@R.T)+t
     ids=np.full(len(p),-1,dtype=np.int64); bary=np.zeros((len(p),3)); confidence=np.zeros(len(p))
-    status=np.full(len(p),'invalid',dtype='<U24')
+    status=np.full(len(p),STATUS_ID['invalid'],dtype=np.uint8)
     factor=np.array([(w-1)/(W-1),(h-1)/(H-1)])
     for start in range(0,len(p),chunk_size):
         j=np.arange(start,min(start+chunk_size,len(p)))
         a,b=project(p[j],K0),project(q[j],K1)
         good=np.isfinite(a).all(axis=1)&np.isfinite(b).all(axis=1)&(p[j,2]>0)&(q[j,2]>0)
-        status[j[good]]='projection'
+        status[j[good]]=STATUS_ID['projection']
         good &= (np.linalg.norm(a-b,axis=1)<=max_reprojection_px)&(b>=0).all(axis=1)&(b<=np.array([W-1,H-1])).all(axis=1)&(a>=0).all(axis=1)&(a<=np.array([W-1,H-1])).all(axis=1)
         j,b=j[good],b[good]
         if not len(j): continue
         grid=np.clip(b*factor,0,np.array([w-1,h-1])); pix=np.rint(grid).astype(np.int64); u,v=pix.T
-        obs=index[v,u]; fi=fmap[v,u]; status[j]='no_observation'
+        obs=index[v,u]; fi=fmap[v,u]; status[j]=STATUS_ID['no_observation']
         good=obs>=0; j,b,grid,obs,fi=j[good],b[good],grid[good],obs[good],fi[good]
         if not len(j): continue
         # All enclosing pixels must agree semantically; no interpolation across a cut.
@@ -100,14 +109,14 @@ def associate(centers, source_K, target_K, source_hw, scale, rotation, translati
             ii=index[V,U]; safe=np.maximum(ii,0)
             stable &= (ii>=0)&(labels[safe]==lab)
             evidence=np.minimum(evidence,np.minimum(conf[safe],alpha[safe]))
-        status[j]='low_evidence'; good=stable&(evidence>=min_confidence)
+        status[j]=STATUS_ID['low_evidence']; good=stable&(evidence>=min_confidence)
         j,b,obs,fi,evidence,lab=[a[good] for a in (j,b,obs,fi,evidence,lab)]
-        status[j]='observed_distance'; good=np.linalg.norm(q[j]-pos[obs],axis=1)<=max_observed_error_m
+        status[j]=STATUS_ID['observed_distance']; good=np.linalg.norm(q[j]-pos[obs],axis=1)<=max_observed_error_m
         j,b,obs,fi,evidence,lab=[a[good] for a in (j,b,obs,fi,evidence,lab)]
-        shell=np.isin(lab,list(shell_labels)); status[j[shell]]='shell'; status[j[~shell]]='semantic'
+        shell=np.isin(lab,list(shell_labels)); status[j[shell]]=STATUS_ID['shell']; status[j[~shell]]=STATUS_ID['semantic']
         good=np.isin(lab,list(body_labels))&~shell
         j,b,obs,fi,evidence,lab=[a[good] for a in (j,b,obs,fi,evidence,lab)]
-        status[j]='no_face'; good=fi>=0
+        status[j]=STATUS_ID['no_face']; good=fi>=0
         j,b,obs,fi,evidence,lab=[a[good] for a in (j,b,obs,fi,evidence,lab)]
         if not len(j): continue
         tri=x[f[fi]]; o=tri[:,0]; e1=tri[:,1]-o; e2=tri[:,2]-o
@@ -119,16 +128,16 @@ def associate(centers, source_K, target_K, source_hw, scale, rotation, translati
             c1=(bb*dot(d,e1)-ab*dot(d,e2))/den; c2=(aa*dot(d,e2)-ab*dot(d,e1))/den
             weights=np.column_stack((1-c1-c2,c1,c2))
             cosine=np.abs(dot(normal,normals[obs]))/(np.linalg.norm(normal,axis=1)*np.linalg.norm(normals[obs],axis=1))
-        status[j]='ray_miss'; good=(depth>0)&np.isfinite(weights).all(axis=1)&(weights.min(axis=1)>=-1e-7)
+        status[j]=STATUS_ID['ray_miss']; good=(depth>0)&np.isfinite(weights).all(axis=1)&(weights.min(axis=1)>=-1e-7)
         j,obs,fi,evidence,lab,anchor,weights,cosine=[a[good] for a in (j,obs,fi,evidence,lab,anchor,weights,cosine)]
         weights=np.maximum(weights,0); weights/=weights.sum(axis=1,keepdims=True)
-        status[j]='anatomy'; good=(weights*compat[lab[:,None],r[f[fi]]]).sum(axis=1)>=.95
+        status[j]=STATUS_ID['anatomy']; good=(weights*compat[lab[:,None],r[f[fi]]]).sum(axis=1)>=.95
         j,obs,fi,evidence,anchor,weights,cosine=[a[good] for a in (j,obs,fi,evidence,anchor,weights,cosine)]
-        status[j]='body_offset'; good=np.linalg.norm(q[j]-anchor,axis=1)<=max_offset_m
+        status[j]=STATUS_ID['body_offset']; good=np.linalg.norm(q[j]-anchor,axis=1)<=max_offset_m
         j,fi,evidence,weights,cosine=[a[good] for a in (j,fi,evidence,weights,cosine)]
-        status[j]='normal'; good=np.isfinite(cosine)&(cosine>=min_normal_cos)
+        status[j]=STATUS_ID['normal']; good=np.isfinite(cosine)&(cosine>=min_normal_cos)
         j,fi,evidence,weights=[a[good] for a in (j,fi,evidence,weights)]
-        ids[j]=fi; bary[j]=weights; confidence[j]=evidence; status[j]='body'
+        ids[j]=fi; bary[j]=weights; confidence[j]=evidence; status[j]=STATUS_ID['body']
     return Result(q,ids,bary,confidence,status)
 
 
