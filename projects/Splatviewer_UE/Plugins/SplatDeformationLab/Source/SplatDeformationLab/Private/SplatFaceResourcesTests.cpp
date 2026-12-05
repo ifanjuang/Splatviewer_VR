@@ -27,6 +27,8 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         TArray<FVector4f> Rows;
         TArray<uint32> Valid;
         TArray<int32> Owners;
+        TArray<FVector4f> HeldRows;
+        TArray<uint32> HeldStates;
     } Result;
 
     ENQUEUE_RENDER_COMMAND(SplatLabRDGQualification)(
@@ -34,6 +36,7 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
     {
         FSplatFaceResources Resources;
         const TArray<int32> OwnerIds={1,-1,0,2};
+        const TArray<uint32> Regions={0,1,2,1};
         const FVector4f O(1,2,3,1), C(1,2,3,0);
         const FVector4f X(1,0,0,0),Y(0,1,0,0),Z(0,0,1,0);
         TArray<FSplatFaceFrame> Faces={
@@ -48,7 +51,7 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         Transform.RotationRows[0]=FVector3f(0,-1,0);
         Transform.RotationRows[1]=FVector3f(1,0,0);
         FString Error;
-        if (!Resources.Begin_RenderThread(RHICmdList,1,OwnerIds,Faces.Num(),Error) ||
+        if (!Resources.Begin_RenderThread(RHICmdList,1,OwnerIds,Faces.Num(),Error,Regions) ||
             !Resources.Submit_RenderThread(RHICmdList,1,1,Faces,Transform,Error))
         {
             Result.Error=Error; Resources.Reset_RenderThread(); return;
@@ -64,6 +67,10 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         }
         // Verify the first snapshot remains immutable across later submission.
         Faces[1].CurrentOrigin.X=1.4f;
+        // Face 3 has positive unit determinant but unacceptable anisotropy.
+        // Its entire coupled region (faces 1 and 3) must hold the prior frame.
+        Faces[3].GradientRow0=FVector4f(100,0,0,0);
+        Faces[3].GradientRow1=FVector4f(0,.01f,0,0);
         if (!Resources.Submit_RenderThread(RHICmdList,1,2,Faces,Transform,Error))
         {
             Result.Error=Error; Resources.Reset_RenderThread(); return;
@@ -72,6 +79,9 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         Result.bLifecycle=Resources.Acquire_RenderThread(1,2,Second) &&
             !Resources.Acquire_RenderThread(1,1,Wrong) &&
             First.Owners==Second.Owners && First.AffineRows!=Second.AffineRows;
+        FSplatFrameTransform Changed=Transform; Changed.Scale=3.f;
+        Result.bLifecycle=Result.bLifecycle &&
+            !Resources.Submit_RenderThread(RHICmdList,1,3,Faces,Changed,Error);
         Resources.Reset_RenderThread();
         Result.bLifecycle=Result.bLifecycle && !Resources.Acquire_RenderThread(1,2,Wrong) &&
             !Resources.Begin_RenderThread(RHICmdList,1,OwnerIds,Faces.Num(),Error);
@@ -80,6 +90,8 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         FRHIGPUBufferReadback RowsReadback(TEXT("SplatLab.RowsReadback"));
         FRHIGPUBufferReadback ValidReadback(TEXT("SplatLab.ValidReadback"));
         FRHIGPUBufferReadback OwnersReadback(TEXT("SplatLab.OwnersReadback"));
+        FRHIGPUBufferReadback HeldRowsReadback(TEXT("SplatLab.HeldRowsReadback"));
+        FRHIGPUBufferReadback HeldStatesReadback(TEXT("SplatLab.HeldStatesReadback"));
         FRDGBuilder GraphBuilder(RHICmdList);
         const uint32 RowBytes=First.FaceCount*3*sizeof(FVector4f);
         const uint32 ValidBytes=First.FaceCount*sizeof(uint32);
@@ -87,10 +99,12 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         AddEnqueueCopyPass(GraphBuilder,&RowsReadback,GraphBuilder.RegisterExternalBuffer(First.AffineRows),RowBytes);
         AddEnqueueCopyPass(GraphBuilder,&ValidReadback,GraphBuilder.RegisterExternalBuffer(First.ValidFaces),ValidBytes);
         AddEnqueueCopyPass(GraphBuilder,&OwnersReadback,GraphBuilder.RegisterExternalBuffer(First.Owners),OwnerBytes);
+        AddEnqueueCopyPass(GraphBuilder,&HeldRowsReadback,GraphBuilder.RegisterExternalBuffer(Second.AffineRows),RowBytes);
+        AddEnqueueCopyPass(GraphBuilder,&HeldStatesReadback,GraphBuilder.RegisterExternalBuffer(Second.FaceStates),ValidBytes);
         GraphBuilder.Execute();
         RHICmdList.BlockUntilGPUIdle();
         RHICmdList.ImmediateFlush(EImmediateFlushType::FlushRHIThread);
-        if (!RowsReadback.IsReady() || !ValidReadback.IsReady() || !OwnersReadback.IsReady())
+        if (!RowsReadback.IsReady() || !ValidReadback.IsReady() || !OwnersReadback.IsReady() || !HeldRowsReadback.IsReady() || !HeldStatesReadback.IsReady())
         {
             Result.Error=TEXT("GPU qualification readback not ready"); return;
         }
@@ -106,6 +120,14 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
         Data=OwnersReadback.Lock(OwnerBytes);
         if (!Data) { Result.Error=TEXT("Owner readback failed"); return; }
         FMemory::Memcpy(Result.Owners.GetData(),Data,OwnerBytes); OwnersReadback.Unlock();
+        Result.HeldRows.SetNumUninitialized(Second.FaceCount*3);
+        Result.HeldStates.SetNumUninitialized(Second.FaceCount);
+        Data=HeldRowsReadback.Lock(RowBytes);
+        if (!Data) { Result.Error=TEXT("Held row readback failed"); return; }
+        FMemory::Memcpy(Result.HeldRows.GetData(),Data,RowBytes); HeldRowsReadback.Unlock();
+        Data=HeldStatesReadback.Lock(ValidBytes);
+        if (!Data) { Result.Error=TEXT("Held state readback failed"); return; }
+        FMemory::Memcpy(Result.HeldStates.GetData(),Data,ValidBytes); HeldStatesReadback.Unlock();
     });
     FlushRenderingCommands();
 
@@ -126,6 +148,8 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
     // Camera X translation .2 locked m -> inverse rotation Y=-.1 source m -> UE Z=+10 cm.
     TestTrue(TEXT("Immutable first-frame translation"),FMath::IsNearlyEqual(Result.Rows[5].W,10.f,1.e-3f));
     TestTrue(TEXT("Shear transformed to source UE axes"),FMath::IsNearlyEqual(Result.Rows[11].Y,.25f,1.e-5f));
+    TestTrue(TEXT("Coupled regions hold together; first-frame invalid stays unqualified"),Result.HeldStates==TArray<uint32>({1,2,0,2}));
+    TestTrue(TEXT("Held region preserves previous transforms"),Result.HeldRows==Result.Rows);
     return true;
 }
 #endif
