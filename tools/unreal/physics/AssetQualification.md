@@ -40,3 +40,36 @@ Set PYTHONPATH to tools/sapiens_physics_baker and tools/unreal/physics (semicolo
 A separate path-filtered CPU workflow (`.github/workflows/gs-physics-cpu.yml`) runs this suite on GitHub Actions. Existing SPhysics workflow is unchanged. The new tests and workflow are not evidence of a successful run until a passing result is observed.
 
 Reports now include stage timings, NumPy/Torch versions and a separate surface_bindings_present flag; acceptance still describes calibration, not runtime readiness. Existing output directories fail before expensive work, and explicit camera_K must agree with native NPZ metadata. Real CUDA, actual PLY parsing, true asset provenance and production coverage/performance still require qualification on the target machine.
+
+
+## RTX 4090 qualification with logs
+
+In the isolated Windows environment (not ComfyUI), use the existing manifest and a new output directory. Set PYTHONPATH to the two repository directories as above. Run:
+
+    python -u qualify_asset.py Q:\asset\qualification.json Q:\asset\diag_01 --log Q:\asset\diag_01.jsonl
+
+The JSONL log is created exclusively, outside the new output directory; each event is flushed immediately. It records input validation, package/device identification, per-stage wall-clock times, PyTorch CUDA allocated/reserved/peak bytes, completion and exceptions with full tracebacks. PyTorch allocator counters do not include every driver/native allocation. The initial free/total device memory is separate. The report still describes calibration acceptance; surface_bindings_present is separate. No runtime deformation is enabled. Keep the source files immutable during the run. The same command with a failing configuration emits an error record and exits nonzero. Use a fresh output/log name for each run.
+
+## Compact Gaussian extension (diagnostic only)
+
+Do not create a second runtime format. `pack_gaussian_bindings.py` appends one optional aligned `gaussian.binding_face` i32 chunk to a new .sphys file using the existing SPHYS001 header and sphysics.runtime.v1 manifest. Source order is original PLY vertex order; -1 is unbound. Position/covariance data remain in the original visual asset. The manifest's `gaussian_binding` object records source/target coordinate frames and the calibrated proper similarity, file identities and counts. Requires accepted real gsplat PLY qualification, exact appearance/geometry/proxy/report hashes and matching locked body vertices/faces/scale. The input base container is unchanged; publication uses a same-filesystem hard link and refuses overwrite. Use NTFS or another hard-link-capable filesystem. The container is capped at the existing UE reader's signed 32-bit byte limit.
+
+    python pack_gaussian_bindings.py BASE.sphys ASSET.sapp SOURCE.ply physics_proxy.npz DIAG/report.json EXTENDED.sphys
+
+Only the surface-owner extension is implemented. The older .gsphys prototype is not a second production runtime format, and volumetric/multiface bindings are not yet packed here. The extension is diagnostic_only=true even after an accepted fit. The report is not independent proof of anatomical accuracy.
+
+## Unreal diagnostic bridge
+
+Pinned upstream Guwinston 40e453e8bd6f058690e250c6d154237f80a5ed2b performs a stable Morton reorder during compression. Its PLY loader writes streams by original vertex index. The disposable lab patch verifies the exact three upstream Git blobs (normalizing CRLF), then retains the actual PackedToSource permutation only when requested. It is not serialized and is moved out after import.
+
+    powershell -File tools/unreal/PrepareRenderer.ps1 -Candidate guwinston -LabRoot Q:\GS_Lab -WithBindingMapping
+
+Build the prepared project with the normal UE5.9 lab build script. Launch the direct PLY diagnostic path:
+
+    -Splat="Q:/asset/gaussians.ply" -BindingPhysics="Q:/asset/extended.sphys" -log
+
+The adapter verifies SHA256 of the original file before import using the platform SHA256 API (temporary full-file buffer, released before import; fail closed if unsupported or too large), checks source size/timestamp after import, validates extension identity/count and proper similarity, then remaps the owners using the actual permutation. Inputs must be immutable. The existing renderer remains static and bDeformation remains false. Invalid/missing bindings leave the static asset usable. The CPU buffer is released on unload. The optional direct PLY path does not change .sapp Appearance precedence. The renderer does not yet expose the live GPU deformation buffers or a verified generation/completion notification.
+
+`Shaders/Private/SplatSurfaceTransport.ush` is an undispatched reference include: coordinate conversion and F covariance transport, not a compiled shader or active RDG pass. Next GPU pass must decode packed rest attributes, apply the shared deformation before culling/projection, register owned external RDG resources with a verified generation, and sort/project per eye. See UE RDG docs https://dev.epicgames.com/documentation/unreal-engine/render-dependency-graph-in-unreal-engine and gsplat 1.5.3 rasterization docs https://docs.gsplat.studio/versions/1.5.3/apis/rasterization.html . Do not enable the GPU capability until Windows build, numerical CPU/GPU equivalence and stereo/teardown tests pass.
+
+UE automation tests Splatviewer.Physics.BindingPermutation and BindingSimilarity are added but have not been compiled or run in the current environment. No RTX 4090 execution has been performed here.
