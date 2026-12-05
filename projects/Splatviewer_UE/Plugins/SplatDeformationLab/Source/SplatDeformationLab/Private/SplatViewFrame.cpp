@@ -135,10 +135,10 @@ bool FSplatViewFrame::AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder,int32 
         Error=TEXT("Unexpected object-local packed stream layout"); return false;
     }
 
-    FRDGBufferRef Keys=GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32),N),
-        TEXT("SplatLab.ViewDepthKeys"));
-    FRDGBufferRef Values=GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateBufferDesc(sizeof(uint32),N),
-        TEXT("SplatLab.ViewDepthValues"));
+    FRDGBufferDesc KeyDesc=FRDGBufferDesc::CreateBufferDesc(sizeof(uint32),N);
+    KeyDesc.Usage |= EBufferUsageFlags::UnorderedAccess | EBufferUsageFlags::ShaderResource;
+    FRDGBufferRef Keys=GraphBuilder.CreateBuffer(KeyDesc,TEXT("SplatLab.ViewDepthKeys"));
+    FRDGBufferRef Values=GraphBuilder.CreateBuffer(KeyDesc,TEXT("SplatLab.ViewDepthValues"));
     auto* PosSRV=GraphBuilder.CreateSRV(FRDGBufferSRVDesc(Positions,PF_R16_UINT));
     auto* MinSRV=GraphBuilder.CreateSRV(Mins);
     auto* MaxSRV=GraphBuilder.CreateSRV(Maxs);
