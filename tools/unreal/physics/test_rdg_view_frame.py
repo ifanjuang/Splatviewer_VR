@@ -86,6 +86,15 @@ class ViewFrameTests(unittest.TestCase):
             self.assertNotEqual(first,replace(first,**{field:uuid.uuid4()}))
         for field,value in (('generation',2),('step',2),('eye',1)):
             self.assertNotEqual(first,replace(first,**{field:value}))
+    def test_latched_placement_row_vector_depth(self):
+        # Nonidentity placement and view, with translation on the last row.
+        local=np.array([[0,2,0,0],[-2,0,0,0],[0,0,2,0],[7,11,13,1]],np.float32)
+        view=np.array([[0,0,1,0],[0,1,0,0],[-1,0,0,0],[2,3,5,1]],np.float32)
+        p=np.array([4,8,2,1],np.float32)
+        expected=((p@local)@view)[2]
+        column=(local@view)[:,2]
+        self.assertEqual(p@column,expected)
+        self.assertNotEqual(p@(view@local)[:,2],expected)
     def test_bad_layout(self):
         with self.assertRaises(ValueError):
             evaluate(self.p,self.lo[:1],self.hi,self.owners,self.rows,self.valid,np.array([1,0,0,0],np.float32))
