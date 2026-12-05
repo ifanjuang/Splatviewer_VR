@@ -1,6 +1,7 @@
 #pragma once
 #include "ISplatRenderer.h"
 #include "RenderCommandFence.h"
+#include "GaussianSurfaceBindings.h"
 class UWorld;
 class AActor;
 // Qualification adapter; synchronous upstream import, no cancellation.
@@ -23,4 +24,6 @@ private:
  FSplatRendererStatus Status;
  double UnitScale = 1.0;
  FRenderCommandFence ReleaseFence;
+ TArray<int32> DiagnosticPackedOwners;
+ FGaussianBindingSimilarity DiagnosticSimilarity;
 };
