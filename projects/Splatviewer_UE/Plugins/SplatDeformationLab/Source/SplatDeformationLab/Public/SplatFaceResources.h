@@ -31,6 +31,7 @@ struct FSplatFrameTransform
 // Owners are i32 packed order; affine rows are float4 (J row xyz, translation w).
 struct FSplatFaceSnapshot
 {
+    FGuid BindingId; // unique per successful Begin, also identifies packed ordering
     uint64 Generation = 0;
     uint64 Step = 0;
     uint32 SplatCount = 0;
@@ -44,7 +45,7 @@ struct FSplatFaceSnapshot
 
     bool Matches(uint64 InGeneration, uint64 InStep) const
     {
-        return Generation != 0 && Generation == InGeneration && Step == InStep &&
+        return BindingId.IsValid() && Generation != 0 && Generation == InGeneration && Step == InStep &&
             SplatCount > 0 && FaceCount > 0 && Owners.IsValid() &&
             AffineRows.IsValid() && ValidFaces.IsValid() && FaceStates.IsValid();
     }
@@ -66,6 +67,7 @@ public:
         uint64 Step, TConstArrayView<FSplatFaceFrame> Faces,
         const FSplatFrameTransform& Transform, FString& Error);
     bool Acquire_RenderThread(uint64 Generation, uint64 Step, FSplatFaceSnapshot& Out) const;
+    FGuid GetBindingId_RenderThread(uint64 Generation) const;
     void Reset_RenderThread();
 
 private:
