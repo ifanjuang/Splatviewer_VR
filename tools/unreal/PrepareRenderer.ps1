@@ -25,7 +25,7 @@ $actual=(& git -C $checkout rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $actual -ne $c.commit) { throw 'Revision mismatch' }
 $project=Join-Path $dest 'project'
 New-Item -ItemType Directory -Path $project | Out-Null
-foreach ($item in @('Splatviewer.uproject','Source','Config')) {
+foreach ($item in @('Splatviewer.uproject','Source','Config','Shaders')) {
  Copy-Item -LiteralPath (Join-Path $source $item) -Destination $project -Recurse
 }
 $pluginSource=Join-Path $checkout $c.pluginPath
