@@ -45,6 +45,7 @@ struct FSplatViewDepthKeys
     FRDGBufferRef Keys = nullptr;
     FRDGBufferRef Values = nullptr;
     uint32 Count = 0;
+    FMatrix44f LocalToView = FMatrix44f::Identity;
 };
 
 // One object, one family, render thread. A successful latch is immutable.
@@ -59,16 +60,15 @@ public:
 
     bool Latch_RenderThread(const FSplatFaceResources& Resources,
         uint64 Generation, uint64 Step, const FSplatPackedRest& Rest,
-        int32 ViewCount, FString& Error);
+        const FMatrix44f& LocalToWorld, int32 ViewCount, FString& Error);
 
-    // LocalDepth: third COLUMN of Guwinston's row-vector LocalToView matrix.
-    // Includes actor placement, source visual scale and current eye view.
-    // Explicit float4 avoids implicit matrix transpose conventions.
+    // Uses the third COLUMN of latched LocalToWorld * WorldToView, matching
+    // Guwinston's row-vector convention. The placement cannot change between eyes.
     bool AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder, int32 ViewIndex,
-        const FVector4f& LocalDepth, FSplatViewDepthKeys& Out, FString& Error);
+        const FMatrix44f& WorldToView, FSplatViewDepthKeys& Out, FString& Error);
 
     bool Matches_RenderThread(const FRDGBuilder& GraphBuilder,
-        int32 ViewIndex, const FSplatViewDepthKeys& Result) const;
+        int32 ViewIndex, const FMatrix44f& WorldToView, const FSplatViewDepthKeys& Result) const;
 
     // Copies owning pooled references for downstream consumers. This is the
     // exact same mechanical snapshot for all views of this family.
@@ -78,5 +78,7 @@ private:
     FGuid Family;
     FSplatFaceSnapshot Snapshot;
     FSplatPackedRest PackedRest;
+    FMatrix44f Placement = FMatrix44f::Identity;
     TArray<FGuid> ViewTokens;
+    TArray<FMatrix44f> ViewTransforms;
 };
