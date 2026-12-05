@@ -72,3 +72,13 @@ then compare a common compression/flexion fixture under XPBD and Newton,
 preserving topology and reporting both solver configuration and measurements.
 Only then connect the reports to asset qualification and the .sphys
 production gate. Existing source appearance and scale lock remain authoritative.
+
+## Candidate Newton environment
+
+Create a disposable venv, not the existing ComfyUI environment. From the
+repository root, install requirements-newton-candidate.txt into it. Then run:
+
+    python tools/unreal/physics/qualify_environment.py newton --expect-package newton=1.8.0 --expect-package warp-lang=1.20.0 --output newton-environment.json
+
+The probe fails before backend imports on package mismatch. A successful
+capability probe is not a mechanical benchmark or a complete dependency lock.
