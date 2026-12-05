@@ -76,7 +76,7 @@ def calibration_inputs(evidence, target_confidence):
 
 
 def render_features(means, quats, scales, opacities, K, width, height,
-                    near, far, cuts=(), *, rasterize=None):
+                    near, far, cuts=(), *, rasterize=None, feature_builder=None):
     """One camera, OpenCV camera-space meters; WXYZ, linear scales/opacity.
     Uses native gsplat N-D features with zero background and no SH. A caller
     must choose a clipping range covering all relevant layers, not a body ROI.
@@ -106,7 +106,12 @@ def render_features(means, quats, scales, opacities, K, width, height,
         u = ((z-near)/(far-near)).clamp(0,1)
         cols = [u,u.square()]
         cols.extend((z<=float(v)).to(u.dtype) for v in c)
-        features = torch.stack(cols,dim=1).contiguous()
+        features = (torch.stack(cols,dim=1) if feature_builder is None
+                    else feature_builder(means,quats,scales)).contiguous()
+        if (features.ndim!=2 or features.shape[0]!=n or not 1<=features.shape[1]<=32
+                or features.device!=means.device or features.dtype!=means.dtype
+                or not bool(torch.isfinite(features).all())):
+            raise ValueError('Invalid rasterization features')
         image, alpha, _ = rasterize(means,quats,scales,opacities,features,
             torch.eye(4,device=means.device,dtype=means.dtype)[None],K[None],width,height,
             near_plane=near,far_plane=far,radius_clip=0.,sh_degree=None,
