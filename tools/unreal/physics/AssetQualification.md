@@ -22,3 +22,21 @@ Calibration uses the existing Sapiens sparse raster without filling holes. Both 
 Qualification: ran python -m unittest -v in /tmp/gs_pipeline on Python 3.13, NumPy 2.3.5, PyTorch 2.10.0+cpu; 12/12 passed, 0.040 s reported. Tested Git blobs qualify_asset.py e71ac58412b8216e400c4b8d760d3c893a98530d and test_qualify_asset.py 39a2b70f7015850a2776fefdb2bf3e383b2882db. The tests execute hashing, raster-grid conversion, target raster masking, preview and output I/O. Numeric stage orchestration tests replace the existing geometry/rasterizer/calibration/correspondence/surface modules with mocks. One initial mock returned a NumPy K instead of a torch tensor; fixed in the test and reran. No real PLY, CUDA, complete numeric-chain integration or real asset executed; no full combined regression suite. Network clone unavailable in this container.
 
 Next qualification gate: run the real pipeline on RTX 4090, with prepared and provenance-checked representative assets, record per-stage timings and VRAM, inspect the residuals and source-order coverage, compare admitted bindings to observed geometry. Do not publish .gsphys or enable the Unreal deformation provider from these diagnostics. Existing correspondence uses large Unicode status arrays internally; only exported status is compact here. Surface binding only; volumetric bindings, shell mechanics, continuous gradients, source-to-runtime buffer IDs and covariance transport remain subsequent work.
+
+
+## Integration regression and profiling
+
+The test `test_asset_integration.py` runs the real geometry decoder, depth evidence decoder, calibration, upstream Sapiens projection/region policy, correspondence and surface binding on synthetic camera-local geometry. Only the hardware renderer is replaced with a test-only center compositor; it does not simulate Gaussian footprints. A known 2x scale, a nonunit target scale lock, noncentered principal point, raster resize, separate shell/background, and overlapping depth contributions exercise the data contracts together. A second fixture introduces nonlinear target-depth disagreement and must reject calibration without exporting bindings.
+
+Run from repository root:
+
+    python -m pip install numpy==2.3.5 Pillow
+    python -m pip install torch==2.10.0 --index-url https://download.pytorch.org/whl/cpu
+
+Set PYTHONPATH to tools/sapiens_physics_baker and tools/unreal/physics (semicolon on Windows, colon on Linux), then:
+
+    python -m unittest discover -s tools/unreal/physics -p "test_*.py" -v
+
+A separate path-filtered CPU workflow (`.github/workflows/gs-physics-cpu.yml`) runs this suite on GitHub Actions. Existing SPhysics workflow is unchanged. The new tests and workflow are not evidence of a successful run until a passing result is observed.
+
+Reports now include stage timings, NumPy/Torch versions and a separate surface_bindings_present flag; acceptance still describes calibration, not runtime readiness. Existing output directories fail before expensive work, and explicit camera_K must agree with native NPZ metadata. Real CUDA, actual PLY parsing, true asset provenance and production coverage/performance still require qualification on the target machine.
