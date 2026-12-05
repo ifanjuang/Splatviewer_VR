@@ -39,6 +39,22 @@ public:
 };
 IMPLEMENT_GLOBAL_SHADER(FSplatDepthKeysCS,"/Plugin/SplatDeformationLab/Private/SplatDepthKeys.usf","MainCS",SF_Compute);
 
+bool FiniteAffine(const FMatrix44f& M)
+{
+    for (int32 R=0;R<4;++R)
+        for (int32 C=0;C<4;++C)
+            if (!FMath::IsFinite(M.M[R][C])) return false;
+    return M.M[0][3]==0.f && M.M[1][3]==0.f && M.M[2][3]==0.f && M.M[3][3]==1.f;
+}
+
+bool SameMatrix(const FMatrix44f& A,const FMatrix44f& B)
+{
+    for (int32 R=0;R<4;++R)
+        for (int32 C=0;C<4;++C)
+            if (A.M[R][C]!=B.M[R][C]) return false;
+    return true;
+}
+
 bool FiniteDepth(const FVector4f& V)
 {
     return FMath::IsFinite(V.X) && FMath::IsFinite(V.Y) &&
@@ -55,7 +71,7 @@ bool Layout(FRDGBufferRef Buffer,uint32 Stride,uint32 Count,bool bStructured)
 }
 
 bool FSplatViewFrame::Latch_RenderThread(const FSplatFaceResources& Resources,
-    uint64 Generation,uint64 Step,const FSplatPackedRest& Rest,int32 ViewCount,FString& Error)
+    uint64 Generation,uint64 Step,const FSplatPackedRest& Rest,const FMatrix44f& LocalToWorld,int32 ViewCount,FString& Error)
 {
     check(IsInRenderingThread());
     Error.Reset();
@@ -64,7 +80,7 @@ bool FSplatViewFrame::Latch_RenderThread(const FSplatFaceResources& Resources,
         Error=TEXT("Cannot replace a latched view family"); return false;
     }
     FSplatFaceSnapshot Candidate;
-    if (ViewCount<=0 || ViewCount>MaxViews ||
+    if (ViewCount<=0 || ViewCount>MaxViews || !FiniteAffine(LocalToWorld) ||
         !Resources.Acquire_RenderThread(Generation,Step,Candidate) ||
         Rest.BindingId!=Candidate.BindingId || Rest.Generation!=Generation ||
         Rest.SplatCount!=Candidate.SplatCount || !Rest.Positions.IsValid() ||
@@ -75,21 +91,30 @@ bool FSplatViewFrame::Latch_RenderThread(const FSplatFaceResources& Resources,
     Family=FGuid::NewGuid();
     Snapshot=MoveTemp(Candidate);
     PackedRest=Rest;
+    Placement=LocalToWorld;
     ViewTokens.SetNum(ViewCount);
+    ViewTransforms.Init(FMatrix44f::Identity,ViewCount);
     return true;
 }
 
 bool FSplatViewFrame::AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder,int32 ViewIndex,
-    const FVector4f& LocalDepth,FSplatViewDepthKeys& Out,FString& Error)
+    const FMatrix44f& WorldToView,FSplatViewDepthKeys& Out,FString& Error)
 {
     check(IsInRenderingThread());
     Out=FSplatViewDepthKeys{};
     Error.Reset();
     if (!Family.IsValid() || !ViewTokens.IsValidIndex(ViewIndex) ||
-        ViewTokens[ViewIndex].IsValid() || !FiniteDepth(LocalDepth) ||
+        ViewTokens[ViewIndex].IsValid() || !FiniteAffine(WorldToView) ||
         GMaxRHIFeatureLevel<ERHIFeatureLevel::SM6)
     {
         Error=TEXT("Invalid, unsupported or already queued view"); return false;
+    }
+
+    const FMatrix44f LocalToView=Placement*WorldToView;
+    const FVector4f LocalDepth(LocalToView.M[0][2],LocalToView.M[1][2],LocalToView.M[2][2],LocalToView.M[3][2]);
+    if (!FiniteAffine(LocalToView) || !FiniteDepth(LocalDepth))
+    {
+        Error=TEXT("Invalid local-to-view transform"); return false;
     }
 
     const uint32 N=Snapshot.SplatCount,M=Snapshot.FaceCount;
@@ -138,14 +163,15 @@ bool FSplatViewFrame::AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder,int32 
     }
 
     ViewTokens[ViewIndex]=FGuid::NewGuid();
+    ViewTransforms[ViewIndex]=WorldToView;
     Out.Ticket={Family,Snapshot.BindingId,ViewTokens[ViewIndex],Snapshot.Generation,Snapshot.Step,ViewIndex};
     Out.Graph=&GraphBuilder;
-    Out.Keys=Keys; Out.Values=Values; Out.Count=N;
+    Out.Keys=Keys; Out.Values=Values; Out.Count=N; Out.LocalToView=LocalToView;
     return true;
 }
 
 bool FSplatViewFrame::Matches_RenderThread(const FRDGBuilder& GraphBuilder,int32 ViewIndex,
-    const FSplatViewDepthKeys& Result) const
+    const FMatrix44f& WorldToView,const FSplatViewDepthKeys& Result) const
 {
     check(IsInRenderingThread());
     if (!Family.IsValid() || !ViewTokens.IsValidIndex(ViewIndex) || !ViewTokens[ViewIndex].IsValid())
@@ -154,7 +180,9 @@ bool FSplatViewFrame::Matches_RenderThread(const FRDGBuilder& GraphBuilder,int32
         Snapshot.Generation,Snapshot.Step,ViewIndex};
     // No dereference of potentially stale graph-local buffers. The caller must
     // use this only while building the original graph; not after Execute.
-    return Result.Ticket==Expected && Result.Graph==&GraphBuilder &&
+    return SameMatrix(WorldToView,ViewTransforms[ViewIndex]) &&
+        SameMatrix(Result.LocalToView,Placement*WorldToView) &&
+        Result.Ticket==Expected && Result.Graph==&GraphBuilder &&
         Result.Keys && Result.Values && Result.Count==Snapshot.SplatCount;
 }
 
