@@ -4,7 +4,7 @@
 #include "RenderGraphUtils.h"
 #include "ShaderParameterStruct.h"
 #include "RenderingThread.h"
-#if SPLATLAB_WITH_GUWINSTON_RADIX
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
 #include "SplatLabRadixBridge.h"
 #endif
 
@@ -195,7 +195,7 @@ bool FSplatViewFrame::AddDepthKeys_RenderThread(FRDGBuilder& GraphBuilder,int32 
 bool FSplatViewFrame::SupportsRadix_RenderThread()
 {
     check(IsInRenderingThread());
-#if SPLATLAB_WITH_GUWINSTON_RADIX
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
     return SplatLabRadixBridge::IsSupported_RenderThread();
 #else
     return false;
@@ -208,7 +208,7 @@ bool FSplatViewFrame::AddSortedDepth_RenderThread(FRDGBuilder& GraphBuilder,int3
     check(IsInRenderingThread());
     Out=FSplatSortedDepth{};
     Error.Reset();
-#if SPLATLAB_WITH_GUWINSTON_RADIX
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
     if (!SupportsRadix_RenderThread())
     { Error=TEXT("Pinned radix bridge unsupported on this RHI"); return false; }
     FSplatViewDepthKeys Depth;
