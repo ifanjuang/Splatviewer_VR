@@ -1,0 +1,26 @@
+# Splat Deformation Lab — RDG qualification
+
+Research gate: UE5.9 RDG and global shaders:
+https://dev.epicgames.com/documentation/unreal-engine/render-dependency-graph-in-unreal-engine
+https://dev.epicgames.com/documentation/unreal-engine/adding-global-shaders-to-unreal-engine
+No third-party source copied. Audited Guwinston pinned commit 40e453e8bd6f058690e250c6d154237f80a5ed2b: its independent sorter consumes persistent packed positions before the RDG draw resources are assembled. Its separate cull shader computes depth and scale from packed attributes; GaussianSplat.usf has multiple center/covariance consumers (precompute, vertex, stochastic). Global buffers concatenate multiple objects, so object-local packed owners must be indexed with globalIdx minus SplatOffset. A draw-only patch is incorrect.
+
+## Implementation
+Optional project plugin, disabled by default, loaded at PostConfigInit when enabled. SM6 only. FSplatFaceResources is a render-thread resource manager, not yet instantiated by the production renderer. Begin uploads signed packed owner IDs once per asset generation. Submit uses a standalone RDG compute graph per simulation step, 64 threads/group, producing 3 float4 affine rows and a uint validity per face. New immutable pooled snapshots are extracted with their destination pointers alive through GraphBuilder.Execute. No raw RDG refs are retained. Acquire requires matching generation AND step; stale submissions are rejected, new generations invalidate old ones. An acquired snapshot keeps pooled references alive; callers must not reuse it for another generation. No async compute or multi-GPU support qualified. Execute submits work; does not prove GPU completion. Consumer graphs must register external resources and declare access. Do not equate this with FSplatDeformationStatus::Ready.
+
+Input per face: rest/current origin and three gradient rows in locked OpenCV camera meters. Source transform is the qualified proper similarity. Producer must validate conditioning, topology/contact and regional fallback; shader checks finite values and positive det, outputs identity on invalid faces, with validity flag. Let A map OpenCV to UE axes, R,s,t be source-to-locked similarity, D=F-I. The UE-local cm map is J=I+A R^T D R A^T, b=(100/s) A R^T [(C-O)+D(t-O)]. This preserves exact rest identity and avoids repeated large translation cancellation. Per-splat transport: p'=Jp+b; covariance'=J covariance J^T. No second actor scale. SH, area/opacity, normals and frame continuity are not qualified.
+
+One resident owner buffer = 4N bytes; one face snapshot = 52M bytes (48 rows + 4 validity); incoming face frames = 80M bytes. For 10M splats / 50k faces, 40 MB + 2.6 MB per output snapshot; 4 MB per uploaded frame; two overlapping snapshots and allocator/pool overhead increase total. These are size calculations, not measured VRAM. No full-size per-splat covariance output. Per-face lookup incurs extra GPU reads and arithmetic; compare against a materialized deformation buffer on real hardware. Per-eye consumers must share the same step, but sort/project independently.
+
+## Windows qualification
+From repo root:
+    powershell -File tools/unreal/PrepareRenderer.ps1 -Candidate guwinston -LabRoot Q:\GS_Lab_RDG -WithBindingMapping -WithDeformationLab
+
+Use existing Build.ps1 with EngineRoot and the prepared project path, Editor target. Or enable the plugin in the original lab project explicitly. Do not change ComfyUI. Run the Unreal automation test on a real D3D12/SM6 device, not NullRHI, for example:
+
+    UnrealEditor-Cmd.exe "<prepared>/Splatviewer.uproject" -d3d12 -sm6 -unattended -nosplash -ExecCmds="Automation RunTests Splatviewer.Physics.RDGFaceTransport" -TestExit="Automation Test Queue Empty" -log -abslog="<new>/rdg-qualification.log"
+
+The test dispatches actual compute, reads a tiny result once, tests rest identity, known translation, shear, reflection fallback, packed owners, stale frame and generation, and immutable snapshots across two steps/reset. Blocking GPU idle/readback is ONLY used by the test. Capture full log and automation result. No UE5.9 build/GPU test has been executed in this session. CPU Python tests check the formula independently; they cannot validate HLSL compilation or resource barriers.
+
+## Renderer integration gate
+SplatApplyFace.ush provides common lookup/transport/stretch helpers, not an installed upstream shader patch. Next: connect a per-scene manager to actual remapped bindings and simulation face frames; expose a verified generation to the sorter and all draw permutations. Use conservative updated object/chunk bounds and the induced-norm stretch bound for size culling, invalidate lazy sort whenever the step changes, prevent old asynchronous sort results being consumed. Validate both eyes consume the same completed/ordered snapshot. Quantized rest positions, source scale and object offsets must match the import. The independent sort RHI path requires explicit transition/ordering or migration into RDG; do not simply register buffers later in the draw graph. Keep bDeformation false until the full path and unload/reload are qualified. No shader/behavior change to Guwinston, Unity or the default static lab path in this PR.
