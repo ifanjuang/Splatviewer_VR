@@ -63,10 +63,11 @@ bool FSplatViewFrameRDGTest::RunTest(const FString& Parameters)
         FSplatFrameTransform Transform;
         if (!Resources.Submit_RenderThread(RHICmdList,1,1,Faces,Transform,Error)) return;
         FSplatViewFrame Family;
+        const FMatrix44f Placement=FMatrix44f::Identity;
         FSplatPackedRest WrongRest=Rest; WrongRest.BindingId=FGuid::NewGuid();
         FString ExpectedError;
-        bool bContract=!Family.Latch_RenderThread(Resources,1,1,WrongRest,2,ExpectedError);
-        if (!Family.Latch_RenderThread(Resources,1,1,Rest,2,Error)) return;
+        bool bContract=!Family.Latch_RenderThread(Resources,1,1,WrongRest,Placement,2,ExpectedError);
+        if (!Family.Latch_RenderThread(Resources,1,1,Rest,Placement,2,Error)) return;
         FSplatFaceSnapshot First;
         bContract=Family.GetSnapshot_RenderThread(First) && bContract;
         for (int32 Eye=0;Eye<2;++Eye)
@@ -77,20 +78,26 @@ bool FSplatViewFrameRDGTest::RunTest(const FString& Parameters)
             {
                 Faces[0].CurrentOrigin.Z=1.f;
                 if (!Resources.Submit_RenderThread(RHICmdList,1,2,Faces,Transform,Error)) return;
-                bContract=!Family.Latch_RenderThread(Resources,1,2,Rest,2,ExpectedError) && bContract;
+                bContract=!Family.Latch_RenderThread(Resources,1,2,Rest,Placement,2,ExpectedError) && bContract;
             }
             FRHIGPUBufferReadback KeyReadback(TEXT("SplatLab.TestKeys"));
             FRHIGPUBufferReadback ValueReadback(TEXT("SplatLab.TestValues"));
             {
                 FRDGBuilder Graph(RHICmdList);
                 FSplatViewDepthKeys Out,Duplicate;
-                const FVector4f Depth(1,0,0,20.f*Eye);
-                if (!Family.AddDepthKeys_RenderThread(Graph,Eye,Depth,Out,Error)) return;
-                bContract=Family.Matches_RenderThread(Graph,Eye,Out) &&
-                    !Family.Matches_RenderThread(Graph,1-Eye,Out) &&
-                    !Family.AddDepthKeys_RenderThread(Graph,Eye,Depth,Duplicate,ExpectedError) && bContract;
+                // Proper row-vector view rotation: view Z = local X.
+                FMatrix44f View=FMatrix44f::Identity;
+                View.M[0][0]=0.f; View.M[0][2]=1.f;
+                View.M[2][0]=-1.f; View.M[2][2]=0.f;
+                View.M[3][2]=20.f*Eye;
+                if (!Family.AddDepthKeys_RenderThread(Graph,Eye,View,Out,Error)) return;
+                bContract=Family.Matches_RenderThread(Graph,Eye,View,Out) &&
+                    !Family.Matches_RenderThread(Graph,1-Eye,View,Out) &&
+                    !Family.AddDepthKeys_RenderThread(Graph,Eye,View,Duplicate,ExpectedError) && bContract;
                 FSplatViewDepthKeys Stale=Out; Stale.Ticket.Step++;
-                bContract=!Family.Matches_RenderThread(Graph,Eye,Stale) && bContract;
+                bContract=!Family.Matches_RenderThread(Graph,Eye,View,Stale) && bContract;
+                FMatrix44f WrongView=View; WrongView.M[3][2]+=1.f;
+                bContract=!Family.Matches_RenderThread(Graph,Eye,WrongView,Out) && bContract;
                 bContract=Out.Ticket.Step==1 && Out.Ticket.BindingId==Rest.BindingId && bContract;
                 AddEnqueueCopyPass(Graph,&KeyReadback,Out.Keys,N*sizeof(uint32));
                 AddEnqueueCopyPass(Graph,&ValueReadback,Out.Values,N*sizeof(uint32));
