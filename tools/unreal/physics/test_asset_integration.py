@@ -104,7 +104,13 @@ class AssetIntegrationTests(unittest.TestCase):
         return path
 
     def test_numeric_chain(self):
-        report=run(self.fixture(),self.root/'out',rasterize=center_compositor)
+        events=[]
+        report=run(self.fixture(),self.root/'out',rasterize=center_compositor,log=events.append)
+        self.assertEqual(events[0]['event'],'start')
+        self.assertEqual(events[-1]['event'],'complete')
+        self.assertTrue(report['surface_bindings_present'])
+        self.assertIn('render_and_readback',report['stage_timings_s'])
+        self.assertEqual(report['cuda_memory_by_stage'],{})
         self.assertTrue(report['accepted'],report)
         self.assertEqual(report['mode'],'scale')
         self.assertAlmostEqual(report['scale'],2.,places=6)
