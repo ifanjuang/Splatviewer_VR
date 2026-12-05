@@ -102,12 +102,15 @@ def render_features(means, quats, scales, opacities, K, width, height,
             raise RuntimeError('gsplat depth rendering requires CUDA')
         from gsplat import rasterization as rasterize
     with torch.inference_mode():
-        z = means[:,2]
-        u = ((z-near)/(far-near)).clamp(0,1)
-        cols = [u,u.square()]
-        cols.extend((z<=float(v)).to(u.dtype) for v in c)
-        features = (torch.stack(cols,dim=1) if feature_builder is None
-                    else feature_builder(means,quats,scales)).contiguous()
+        if feature_builder is None:
+            z = means[:,2]
+            u = ((z-near)/(far-near)).clamp(0,1)
+            cols = [u,u.square()]
+            cols.extend((z<=float(v)).to(u.dtype) for v in c)
+            features = torch.stack(cols,dim=1).contiguous()
+            del cols,u
+        else:
+            features = feature_builder(means,quats,scales).contiguous()
         if (features.ndim!=2 or features.shape[0]!=n or not 1<=features.shape[1]<=32
                 or features.device!=means.device or features.dtype!=means.dtype
                 or not bool(torch.isfinite(features).all())):
