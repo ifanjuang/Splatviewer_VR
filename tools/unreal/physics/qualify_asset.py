@@ -77,11 +77,17 @@ def target_raster(surface,raster_hw,K,lock,body_labels,*,max_grid_error_px):
 
 def diagnostic_arrays(result,body,faces,*,max_offset_m,min_confidence):
     from surface_bridge import compile_surface
-    status=np.asarray(result.status); n=len(status)
-    code=np.full(n,255,np.uint8)
-    for i,name in enumerate(STATUS): code[status==name]=i
-    if np.any(code==255): raise ValueError('Unknown correspondence status')
-    chosen=np.flatnonzero(status=='body'); admitted=np.zeros(n,bool)
+    # Production Result exposes compact codes. Retain the old debug/test contract.
+    if hasattr(result,'status_code'):
+        code=np.asarray(result.status_code)
+        if code.dtype!=np.uint8 or code.ndim!=1: raise ValueError('Invalid status array')
+    else:
+        status=np.asarray(result.status)
+        code=np.full(len(status),255,np.uint8)
+        for i,name in enumerate(STATUS): code[status==name]=i
+    if np.any(code>=len(STATUS)): raise ValueError('Unknown correspondence status')
+    n=len(code)
+    chosen=np.flatnonzero(code==STATUS.index('body')); admitted=np.zeros(n,bool)
     if len(chosen):
         binding=compile_surface(body,faces,result.centers_m[chosen],result.face_ids[chosen],
             result.barycentric[chosen],result.confidence[chosen],max_offset_m=max_offset_m,min_confidence=min_confidence)
@@ -134,7 +140,7 @@ def load_geometry(m,p,hw):
     return g
 
 
-def run(manifest,out,*,rasterize=None):
+def run(manifest,out,*,rasterize=None,log=None):
     from PIL import Image
     import torch
     from depth_refinement import pixel_intrinsics,render_refined,refined_decode
@@ -144,10 +150,19 @@ def run(manifest,out,*,rasterize=None):
     from sphysics.workers.physics_proxy import BODY_LABELS
     out=Path(out)
     if out.exists() or out.is_symlink(): raise FileExistsError(out)
-    t0=time.perf_counter(); last=t0; timings={}
+    t0=time.perf_counter(); last=t0; timings={}; gpu_stats={}; gpu_active=False
+    def emit(event,**fields):
+        if log is not None: log(dict(event=event,elapsed_s=time.perf_counter()-t0,**fields))
     def checkpoint(name):
         nonlocal last
         now=time.perf_counter(); timings[name]=now-last; last=now
+        fields={}
+        if gpu_active:
+            fields=dict(allocated_bytes=torch.cuda.memory_allocated(),reserved_bytes=torch.cuda.memory_reserved(),
+                        peak_allocated_bytes=torch.cuda.max_memory_allocated(),peak_reserved_bytes=torch.cuda.max_memory_reserved())
+            gpu_stats[name]=fields
+        emit('stage',stage=name,duration_s=timings[name],**fields)
+    emit('start',manifest=str(manifest),output=str(out),numpy=np.__version__,torch=str(torch.__version__),torch_cuda=torch.version.cuda)
     m,p,hashes=read_manifest(manifest)
     checkpoint('input_hash_validation')
     with Image.open(p['image']) as image:
@@ -169,11 +184,19 @@ def run(manifest,out,*,rasterize=None):
         K1=alignment['pointmap_intrinsics']; C0=grid_intrinsics(K0,hw,rhw); C1=grid_intrinsics(K1,hw,rhw)
         target,conf,groups=target_raster(surface,rhw,C1,lock,BODY_LABELS,max_grid_error_px=policy['max_grid_error_px'])
         device='cpu' if rasterize is not None else 'cuda'
-        if device=='cuda' and not torch.cuda.is_available(): raise RuntimeError('CUDA required for actual gsplat qualification')
+        if device=='cuda':
+            if not torch.cuda.is_available(): raise RuntimeError('CUDA required for actual gsplat qualification')
+            import importlib.metadata
+            torch.cuda.reset_peak_memory_stats()
+            gpu_active=True
+            free,total=torch.cuda.mem_get_info()
+            emit('cuda',device=torch.cuda.get_device_name(),gsplat=importlib.metadata.version('gsplat'),
+                 free_bytes=free,total_bytes=total)
         checkpoint('target_preparation')
         features,alpha=render_refined(*(v.to(device) for v in (g.means,g.quats,g.scales,g.opacities)),torch.as_tensor(C0,device=device,dtype=torch.float32),w,h,clip=clip,window=window,source_pixel_center=0,cuts=cuts,rasterize=rasterize)
         checkpoint('render_and_readback')
         evidence=refined_decode(features,alpha,window,cuts,**policy.get('depth',{}))
+        del features,alpha
         source,confidence=calibration_inputs(evidence,conf)
         checkpoint('depth_evidence')
         fit=calibrate(source,target,C0,C1,confidence,groups,**policy['calibration'])
@@ -209,16 +232,39 @@ def run(manifest,out,*,rasterize=None):
     report['output_sha256']={f.name:digest(f) for f in out.iterdir() if f.suffix in ('.npz','.png')}
     checkpoint('diagnostic_export')
     report['stage_timings_s']=timings
+    report['cuda_memory_by_stage']=gpu_stats
     report['elapsed_s']=time.perf_counter()-t0
     report['surface_bindings_present']=report['binding_count']>0
     report['versions']={'numpy':np.__version__,'torch':str(torch.__version__)}
     # Report is the completion marker, not a .gsphys manifest.
     temp=out/'report.tmp'; temp.write_text(json.dumps(json_safe(report),indent=2,allow_nan=False),encoding='utf-8'); temp.replace(out/'report.json')
+    emit('complete',accepted=report['accepted'],binding_count=report['binding_count'])
     return report
 
 
+def main():
+    import traceback
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('manifest'); parser.add_argument('output')
+    parser.add_argument('--log',help='New JSONL log file, outside the new output directory')
+    args=parser.parse_args()
+    stream=None
+    def logger(record):
+        line=json.dumps(json_safe(record),allow_nan=False)
+        print(line,flush=True)
+        if stream is not None:
+            stream.write(line+'\\n'); stream.flush()
+    try:
+        if args.log:
+            stream=Path(args.log).open('x',encoding='utf-8')
+        result=run(args.manifest,args.output,log=logger)
+        return 0 if result['accepted'] else 2
+    except Exception as exc:
+        logger(dict(event='error',type=type(exc).__name__,message=str(exc),traceback=traceback.format_exc()))
+        return 1
+    finally:
+        if stream is not None: stream.close()
+
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__); parser.add_argument('manifest'); parser.add_argument('output')
-    args=parser.parse_args(); result=run(args.manifest,args.output)
-    print(json.dumps({'accepted':result['accepted'],'binding_count':result['binding_count']}))
-    raise SystemExit(0 if result['accepted'] else 2)
+    raise SystemExit(main())
