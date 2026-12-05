@@ -4,9 +4,11 @@ param(
  [Parameter(Mandatory)][string]$LabRoot,
  [switch]$WithBindingMapping,
  [switch]$WithDeformationLab,
+ [switch]$WithRadixBridge,
  [string]$PythonExe='python'
 )
 $ErrorActionPreference='Stop'
+if ($WithRadixBridge -and ($Candidate -ne 'guwinston' -or -not $WithDeformationLab)) { throw 'Radix bridge requires Guwinston and -WithDeformationLab' }
 if ($WithBindingMapping -and $Candidate -ne 'guwinston') { throw 'Binding mapping is qualified only for the pinned Guwinston source patch' }
 $source=(Resolve-Path "$PSScriptRoot/../../projects/Splatviewer_UE").Path
 $manifest=Get-Content "$source/RendererCandidates.json" -Raw | ConvertFrom-Json
@@ -43,6 +45,10 @@ Get-ChildItem -LiteralPath $pluginSource -Force | Where-Object { $_.Name -notin 
 if ($WithBindingMapping) {
  & $PythonExe "$PSScriptRoot/physics/patch_guwinston_mapping.py" $pluginDest
  if ($LASTEXITCODE -ne 0) { throw 'Pinned binding-mapping patch failed; discard this lab copy' }
+}
+if ($WithRadixBridge) {
+ & $PythonExe "$PSScriptRoot/physics/patch_guwinston_radix.py" $pluginDest (Join-Path $plugins 'SplatDeformationLab')
+ if ($LASTEXITCODE -ne 0) { throw 'Pinned radix bridge failed; discard this lab copy' }
 }
 $projectFile=Join-Path $project 'Splatviewer.uproject'
 $p=Get-Content $projectFile -Raw | ConvertFrom-Json
