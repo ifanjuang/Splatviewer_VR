@@ -76,8 +76,11 @@ bool FSplatFaceRDGTest::RunTest(const FString& Parameters)
             Result.Error=Error; Resources.Reset_RenderThread(); return;
         }
         FSplatFaceSnapshot Second;
-        Result.bLifecycle=Resources.Acquire_RenderThread(1,2,Second) &&
-            !Resources.Acquire_RenderThread(1,1,Wrong) &&
+        if (!Resources.Acquire_RenderThread(1,2,Second))
+        {
+            Result.Error=TEXT("Second frame unavailable"); Resources.Reset_RenderThread(); return;
+        }
+        Result.bLifecycle=!Resources.Acquire_RenderThread(1,1,Wrong) &&
             First.Owners==Second.Owners && First.AffineRows!=Second.AffineRows;
         FSplatFrameTransform Changed=Transform; Changed.Scale=3.f;
         Result.bLifecycle=Result.bLifecycle &&
