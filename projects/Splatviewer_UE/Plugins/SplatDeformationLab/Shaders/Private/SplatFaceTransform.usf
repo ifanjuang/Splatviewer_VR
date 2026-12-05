@@ -1,0 +1,56 @@
+#include "/Engine/Public/Platform.ush"
+
+StructuredBuffer<float4> FaceFrames;
+RWStructuredBuffer<float4> OutAffineRows;
+RWStructuredBuffer<uint> OutValidFaces;
+uint FaceCount;
+float SourceScale;
+float3 SourceTranslation;
+float3 SourceRotation0;
+float3 SourceRotation1;
+float3 SourceRotation2;
+
+// Mathematical column-vector matrices; source camera meters -> UE local cm.
+static const float3x3 A = float3x3(0,0,1, 1,0,0, 0,-1,0);
+
+[numthreads(64,1,1)]
+void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
+{
+    uint i = DispatchThreadId.x;
+    if (i >= FaceCount) return;
+    uint k = 5u*i;
+    float4 O = FaceFrames[k];
+    float3 C = FaceFrames[k+1u].xyz;
+    float3 f0 = FaceFrames[k+2u].xyz;
+    float3 f1 = FaceFrames[k+3u].xyz;
+    float3 f2 = FaceFrames[k+4u].xyz;
+    float3x3 F = float3x3(f0,f1,f2);
+    float3x3 R = float3x3(SourceRotation0,SourceRotation1,SourceRotation2);
+    float3x3 J = float3x3(1,0,0, 0,1,0, 0,0,1);
+    float3 b = 0;
+    uint valid = 0;
+    // The producer validates stretch/conditioning, contact and orientation.
+    // These are additional finite/determinant guards, not a full SVD gate.
+    if (O.w == 1.0 && all(isfinite(O.xyz)) && all(isfinite(C)) &&
+        all(isfinite(f0)) && all(isfinite(f1)) && all(isfinite(f2)))
+    {
+        float detF = determinant(F);
+        if (isfinite(detF) && detF > 0.000001)
+        {
+            float3x3 M = mul(A,transpose(R));
+            float3x3 CandidateJ = mul(M,mul(F,mul(R,transpose(A))));
+            float3 CandidateB = (100.0/SourceScale) * mul(M,C-SourceTranslation + mul(F,SourceTranslation-O.xyz));
+            if (all(isfinite(CandidateJ[0])) && all(isfinite(CandidateJ[1])) &&
+                all(isfinite(CandidateJ[2])) && all(isfinite(CandidateB)))
+            {
+                J = CandidateJ;
+                b = CandidateB;
+                valid = 1;
+            }
+        }
+    }
+    OutAffineRows[3u*i] = float4(J[0], b.x);
+    OutAffineRows[3u*i+1u] = float4(J[1], b.y);
+    OutAffineRows[3u*i+2u] = float4(J[2], b.z);
+    OutValidFaces[i] = valid;
+}
