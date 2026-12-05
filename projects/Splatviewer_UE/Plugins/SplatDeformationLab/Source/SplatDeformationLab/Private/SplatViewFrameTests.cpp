@@ -190,7 +190,7 @@ bool FSplatViewFrameRDGTest::RunTest(const FString& Parameters)
     return RunViewFrameFixture(*this,false);
 }
 
-#if SPLATLAB_WITH_GUWINSTON_RADIX
+#if defined(SPLATLAB_WITH_GUWINSTON_RADIX) && SPLATLAB_WITH_GUWINSTON_RADIX
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSplatViewRadixRDGTest,
     "Splatviewer.Physics.RDGViewRadix",
     EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
