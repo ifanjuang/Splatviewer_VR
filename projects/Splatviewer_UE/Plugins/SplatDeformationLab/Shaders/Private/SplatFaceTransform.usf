@@ -38,8 +38,11 @@ void MainCS(uint3 DispatchThreadId : SV_DispatchThreadID)
         if (isfinite(detF) && detF > 0.000001)
         {
             float3x3 M = mul(A,transpose(R));
-            float3x3 CandidateJ = mul(M,mul(F,mul(R,transpose(A))));
-            float3 CandidateB = (100.0/SourceScale) * mul(M,C-SourceTranslation + mul(F,SourceTranslation-O.xyz));
+            // Rest identity is exact, even with a nonidentity correspondence.
+            // Subtract before composition to avoid cancellation of meter offsets.
+            float3x3 D = F - J;
+            float3x3 CandidateJ = J + mul(M,mul(D,mul(R,transpose(A))));
+            float3 CandidateB = (100.0/SourceScale) * mul(M,(C-O.xyz) + mul(D,SourceTranslation-O.xyz));
             if (all(isfinite(CandidateJ[0])) && all(isfinite(CandidateJ[1])) &&
                 all(isfinite(CandidateJ[2])) && all(isfinite(CandidateB)))
             {
