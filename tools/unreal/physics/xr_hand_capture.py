@@ -180,6 +180,6 @@ def replay_intervals(header,frames,*,basis=None,origin=None,meters_per_unit=1.,
                 if u is None or v is None or u["source"]!=v["source"]:
                     ignored.update(p.primitive_id for p in proxies(f,side))
             yield dict(seq=f["seq"],time_ns=f["time_ns"],dt=gap*1e-9,
-                       samples=samples,discarded=tuple(sorted(ignored)),
+                       samples=samples if stable else [],discarded=tuple(sorted(ignored)),
                        gap_or_epoch_reset=not stable)
         prev=f
