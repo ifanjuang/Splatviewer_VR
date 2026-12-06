@@ -56,6 +56,8 @@ def run_press(*,steps=120,cells=4,iterations=12):
             break
         prev=cur
         try:
+            sampled_peak=0.
+            sampled_contact=False
             for proxies in samples:
                 force,pre=contact_forces(np.asarray(solver.x),area,free,proxies)
                 if pre["ambiguous_nodes"]:
@@ -65,10 +67,13 @@ def run_press(*,steps=120,cells=4,iterations=12):
                 },iterations=iterations,damping=4.,min_volume_ratio=.1))
                 _,post=contact_forces(y,area,free,proxies)
                 q=qualify_deformation(x,y,ids,np.zeros(len(ids),dtype=np.int64))
+                sampled_peak=max(sampled_peak,pre["max_penetration_m"],post["max_penetration_m"])
+                sampled_contact=sampled_contact or pre["contact_nodes"]>0
                 if not q["accepted"] or post["ambiguous_nodes"]:
                     raise RuntimeError("Unsafe local deformation")
             frames.append(y.copy())
             history.append(dict(step=i,substeps=len(samples),pre=pre,post=post,
+                                sampled_peak_penetration_m=sampled_peak,sampled_contact=sampled_contact,
                                 min_j=q["summary"]["min_j"],
                                 mean_local_volume_error=q["summary"]["mean_absolute_local_volume_error"],
                                 max_displacement_m=float(np.linalg.norm(y-x,axis=1).max())))
@@ -77,8 +82,8 @@ def run_press(*,steps=120,cells=4,iterations=12):
             break
     report=dict(schema="gs.xr_press_diagnostic.v1",completed=failure is None and len(history)==steps,
                 failure=failure,steps=len(history),requested_steps=steps,dt=dt,
-                contact_observed=any(q["pre"]["contact_nodes"]>0 for q in history),
-                peak_sampled_penetration_m=max((max(q["pre"]["max_penetration_m"],q["post"]["max_penetration_m"]) for q in history),default=0.),
+                contact_observed=any(q["sampled_contact"] for q in history),
+                peak_sampled_penetration_m=max((q["sampled_peak_penetration_m"] for q in history),default=0.),
                 peak_displacement_m=max((q["max_displacement_m"] for q in history),default=0.),
                 history=history,qualified_for_runtime=False,
                 note="Explicit nodal penalty; not CCD, not a penetration guarantee, no grasp or friction.")
