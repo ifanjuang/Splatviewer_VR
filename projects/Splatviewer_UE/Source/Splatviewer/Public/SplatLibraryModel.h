@@ -17,7 +17,7 @@ UCLASS(BlueprintType)
 class SPLATVIEWER_API USplatLibraryModel : public UObject {
  GENERATED_BODY()
 public:
- void Initialize(const FString& InitialDirectory);
+ void Initialize(const FString& InitialDirectory,bool bSavePreferences=true);
  bool Navigate(const FString& Directory,FString& Error);
  bool GoParent(FString& Error);
  void MoveSelection(int32 Delta);
@@ -39,4 +39,5 @@ private:
  FString Directory;
  int32 Selection=INDEX_NONE;
  bool bFavoritesView=false;
+ bool bPersistPreferences=true;
 };
