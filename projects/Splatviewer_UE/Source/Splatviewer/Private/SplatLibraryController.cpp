@@ -55,8 +55,8 @@ void ASplatLibraryController::ToggleLibrary() {
   Panel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
   Panel->SetWindowFocusable(false);
   Panel->SetTwoSided(true);
-  Panel->SetWidget(Library);
   Panel->RegisterComponent();
+  Panel->SetWidget(Library);
   PanelActor->SetActorLocationAndRotation(Pos,FRotator(0,View.Yaw+180.,0));
   PanelActor->SetActorScale3D(FVector(.11));
   XR->SetLocomotionBlocked(true);
