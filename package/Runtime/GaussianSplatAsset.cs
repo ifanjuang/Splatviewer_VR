@@ -30,44 +30,6 @@ namespace GaussianSplatting.Runtime
         [System.NonSerialized] public Vector3 runtimeViewCenter;
         public Hash128 dataHash => m_DataHash;
 
-        // Source row identity is scoped to the exact original PLY digest.
-        // This is CPU metadata; draw/SH texture order and sort indices are separate.
-        [NonSerialized] string m_RuntimeSourceSha256;
-        [NonSerialized] int[] m_RuntimePackedToSource;
-        public string runtimeSourceSha256 => m_RuntimeSourceSha256;
-        public long runtimeSourceIdentityBytes => 4L * (m_RuntimePackedToSource?.Length ?? 0);
-
-        public void SetRuntimeSourceRows(string sha256, int[] packedToSource)
-        {
-            if (m_RuntimePackedToSource != null)
-                throw new InvalidOperationException("Source identity is immutable per runtime asset");
-            if (sha256 == null || sha256.Length != 64 || packedToSource == null ||
-                packedToSource.Length != m_SplatCount || m_SplatCount <= 0)
-                throw new ArgumentException("Invalid source identity");
-            foreach (char c in sha256)
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-                    throw new ArgumentException("Invalid SHA256");
-            var copy = (int[])packedToSource.Clone();
-            var seen = new bool[copy.Length];
-            foreach (int i in copy)
-            {
-                if (i < 0 || i >= copy.Length || seen[i])
-                    throw new ArgumentException("Source row map is not a permutation");
-                seen[i] = true;
-            }
-            m_RuntimePackedToSource = copy;
-            m_RuntimeSourceSha256 = sha256;
-        }
-
-        public bool TryGetRuntimeSourceRow(int packedIndex, out uint sourceRow)
-        {
-            sourceRow = 0;
-            if (m_RuntimePackedToSource == null || packedIndex < 0 ||
-                packedIndex >= m_RuntimePackedToSource.Length) return false;
-            sourceRow = (uint)m_RuntimePackedToSource[packedIndex];
-            return true;
-        }
-
         // Match VECTOR_FMT_* in HLSL
         public enum VectorFormat
         {
@@ -143,8 +105,6 @@ namespace GaussianSplatting.Runtime
 
         public void Initialize(int splats, VectorFormat formatPos, VectorFormat formatScale, ColorFormat formatColor, SHFormat formatSh, Vector3 bMin, Vector3 bMax, CameraInfo[] cameraInfos)
         {
-            m_RuntimePackedToSource = null;
-            m_RuntimeSourceSha256 = null;
             m_SplatCount = splats;
             m_FormatVersion = kCurrentVersion;
             m_PosFormat = formatPos;
