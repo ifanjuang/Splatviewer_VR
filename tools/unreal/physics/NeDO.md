@@ -55,3 +55,20 @@ CPU tests:
    initial pose invariance and render qualification.
 
 No production renderer, shader, package format or default solver is changed.
+
+## Common CPU reference and comparison
+
+Use exactly the same compression.npz file generated above:
+
+    python tools/unreal/physics/xpbd_case_runner.py compression.npz --out xpbd-compression
+    python tools/unreal/physics/compare_mechanical_rollouts.py compression.npz xpbd-compression nedo-compression
+
+XPBD uses mass lumping per tetrahedron, volume compliance V/K and a reduced
+edge stiffness weighting 6*mu*V/L^2 summed over incident tetrahedra.
+This is explicitly heuristic, not constitutively equivalent to Neo-Hookean;
+calibrate against force/displacement and shear tests before ranking solvers.
+The comparison independently checks topology, hashes, time grid, initial
+positions, pin residuals, inversions and principal stretches. It reports
+free-node RMS differences only on common frames and never qualifies a
+partial rollout. CPU reference vs GPU step timings must not be interpreted
+as a runtime speedup. Neither backend enables contacts in this fixture.
