@@ -133,6 +133,20 @@ If needed, pass a custom executable path to the PowerShell script:
 
 The 1.4 Windows release package includes the `.bat` and `.ps1` helpers next to `SplatViewer_VR.exe`.
 
+
+## StableSplat preparation menu — explicit playback modes
+
+StableSplat is a separate producer. Both Windows builds share the same viewer source, loader and renderer; the producer opens either player with a single absolute splat path argument, which the existing `ViewerStartup` handles.
+
+- **Tools/Splatviewer/Build Windows Release** produces `Builds/SplatViewer_VR.exe` with automatic OpenXR initialization. Desktop fallback without an active HMD is preserved.
+- **Tools/Splatviewer/Build Windows Desktop Release** produces `BuildsDesktop/SplatViewer_Desktop.exe` without automatic XR initialization, even when a headset is attached.
+- A successful build writes `stablesplat-viewer-mode.json` next to the executable. Keep it when copying the player. It describes the build configuration, not measured headset state. Existing VR builds without the marker can still be opened as VR/fallback.
+- The previous Standalone XR startup setting is restored in a `finally` block. No Unity package or renderer migration is required.
+
+Qualification pending on Unity/Windows: build both targets, open the same asymmetric native SHARP PLY in each, check axis/scale/color, confirm the Desktop build does not start XR with an HMD attached, and confirm the VR build renders both eyes. Confirm paths with spaces, folder cycling and movie controls. Compare RAM, VRAM and frame times. Do not treat the mode manifest as proof of GPU or headset qualification.
+
+This path opens the PLY, not StableSplat asset sidecars. Persistent IDs, NPZ normals, LOD and physics remain separate integration work. The Unreal project is unchanged.
+
 ## Building A Release
 
 The packaged Windows player is built from `projects/Splatviewer_VR/Builds/`.
