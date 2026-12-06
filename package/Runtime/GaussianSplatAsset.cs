@@ -143,6 +143,8 @@ namespace GaussianSplatting.Runtime
 
         public void Initialize(int splats, VectorFormat formatPos, VectorFormat formatScale, ColorFormat formatColor, SHFormat formatSh, Vector3 bMin, Vector3 bMax, CameraInfo[] cameraInfos)
         {
+            m_RuntimePackedToSource = null;
+            m_RuntimeSourceSha256 = null;
             m_SplatCount = splats;
             m_FormatVersion = kCurrentVersion;
             m_PosFormat = formatPos;
