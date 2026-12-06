@@ -15,13 +15,20 @@ def driver_info():
     except (OSError,subprocess.SubprocessError) as e:
         return str(e)
 
-def probe(backend):
+def probe(backend, expected=None):
     result={"backend":backend,"python":sys.version,"platform":platform.platform(),
             "status":"failed","packages":{}, "executable":sys.executable,"driver":driver_info()}
     try:
         for name in ("newton","warp-lang","torch","kaolin","numpy"):
             try: result["packages"][name]=md.version(name)
             except md.PackageNotFoundError: pass
+        # Explicit version checks distinguish a candidate from a qualified lock.
+        for name, version in (expected or {}).items():
+            try: installed=md.version(name)
+            except md.PackageNotFoundError: installed=None
+            result["packages"][name]=installed
+            if installed!=version:
+                raise RuntimeError(f"Package {name}: expected {version}, found {installed}")
         if backend=="reference":
             suite=unittest.defaultTestLoader.discover(str(Path(__file__).resolve().parent),pattern="test_*.py")
             run=unittest.TextTestRunner(stream=sys.stderr,verbosity=2).run(suite)
@@ -66,8 +73,16 @@ if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("backend",choices=("reference","newton","freeform"))
     p.add_argument("--output",type=Path)
+    p.add_argument("--expect-package",action="append",default=[],metavar="NAME=VERSION",
+                   help="Require an exact installed package version; repeat for each package")
     a=p.parse_args()
-    r=probe(a.backend)
+    expected={}
+    for spec in a.expect_package:
+        name, sep, version = spec.partition("=")
+        if not sep or not name or not version or name in expected or "=" in version:
+            p.error("Expected unique NAME=VERSION entries")
+        expected[name]=version
+    r=probe(a.backend,expected)
     data=json.dumps(r,indent=2)
     if a.output:
         a.output.write_text(data+"\n",encoding="utf-8")
