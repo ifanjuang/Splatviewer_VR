@@ -13,7 +13,7 @@ def hand(offset=0.,source="synthetic",missing_radius=False):
     for j in range(2,26):
         p[j]=[(j//5-2)*.018,.04+(j%5)*.02,0]
     p[:,0]+=offset
-    joints=[dict(p=list(v),q=[0,0,0,1],r=.008) for v in p]
+    joints=[dict(p=list(map(float,v)),q=[0,0,0,1],r=.008) for v in p]
     if missing_radius:
         joints[10]["r"]=None
     return dict(source=source,joints=joints)
@@ -40,7 +40,7 @@ class CaptureTests(unittest.TestCase):
 
     def test_replay_loss_source_switch_and_epoch(self):
         frames=[frame(0,left=hand(),right=hand(.1)),
-                frame(1,left=hand(.004),right=hand(.101)),
+                frame(1,left=hand(.003),right=hand(.101)),
                 frame(2,left=None,right=hand(.102,source="optical")),
                 frame(3,left=hand(),right=hand(.103,source="optical")),
                 frame(4,epoch=1,left=hand(),right=hand(.104,source="optical"))]
