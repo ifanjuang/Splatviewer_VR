@@ -1,5 +1,9 @@
 # Deformation-aware Gaussian LOD — phase 1
 
+Active viewer development targets Unreal Engine 5 only. Keep the existing
+historical viewer unchanged. Offline preparation and asset identity remain
+engine-independent; no second active renderer integration is planned.
+
 ## Reviewed upstream baselines (2026-12-06)
 
 - PlayCanvas SplatTransform 3.13.1, commit
@@ -73,11 +77,25 @@ Next gates:
 3. Scale from this oracle to cluster/page-oriented arrays and a compact
    versioned exchange section, with bounds, membership and renderer
    capabilities. No new competing .sphys container in this phase.
-4. Implement exact-cover stereo cut and conservative deformed bounds in RDG
-   and Unity GPU; compare against oracle. Ensure sort and compaction consume
+4. Implement exact-cover stereo cut and conservative deformed bounds in Unreal RDG;
+   compare against oracle. Ensure sort and compaction consume
    the same selected snapshot. Audit actual Epic plugin on local UE5.9.
 5. Benchmark 1–10M splats, close-range silhouettes, deformed joints,
    hand interaction, temporal transitions, per-eye rendering, memory,
    streamed residency and frame times on RTX 4090/Quest 3.
 
-No GPU/UE/Unity compile or real asset LOD quality benchmark in this phase.
+No GPU/UE compile or real asset LOD quality benchmark in this phase.
+
+## Source identity and decimator lineage — phase 2
+
+`gaussian_lineage.py` validates the captured packed-to-source permutation and
+its inverse, scoped to the exact source SHA-256. It also reproduces the pinned
+SplatTransform single-block merge-stream emission order from actual selection
+CSR and traversal order, rejects incompatible or unknown mechanical keys and
+composes lineage across generations. Six synthetic tests cover these contracts.
+The current native Unreal Guwinston mapping remains the starting point. Neither
+new native Unreal import code nor a SplatTransform execution hook is shipped in
+this phase. The upstream decimate-source.ts has a distinct multiblock plan path
+(blockPlanMergeStream); a hook for the single-block mergeStream alone would
+not be sufficient for general assets. Do not silently lose lineage or enable
+unqualified photometric payloads.
