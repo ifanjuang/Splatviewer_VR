@@ -7,7 +7,7 @@
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSplatLibraryModelTest,"Splatviewer.Library.NavigationAndFavorites",
  EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FSplatLibraryModelTest::RunTest(const FString& Parameters) {
- const FString Root=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("LibraryTests"),FGuid::NewGuid().ToString(EGuidFormats::Digits));
+ const FString Root=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("LibraryTests"),FGuid::NewGuid().ToString(EGuidFormats::Digits)));
  IFileManager& Files=IFileManager::Get();
  const FString A=FPaths::Combine(Root,TEXT("Asset2")), B=FPaths::Combine(Root,TEXT("Asset10"));
  if (!Files.MakeDirectory(*A,true) || !Files.MakeDirectory(*B,true)) {
