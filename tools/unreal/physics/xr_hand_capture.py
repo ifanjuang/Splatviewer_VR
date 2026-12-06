@@ -11,7 +11,7 @@ from xr_hand_proxy import build_hand
 from xr_hand_contact import transform_capsules, interpolate
 
 SCHEMA="gs.xr_hand_capture.v1"
-SOURCES={"optical","controller_estimated","synthetic"}
+SOURCES={"optical","controller_estimated","runtime_unclassified","synthetic"}
 HEADER={"schema","space","basis","units"}
 FRAME={"seq","time_ns","epoch","left","right"}
 HAND={"source","joints"}
