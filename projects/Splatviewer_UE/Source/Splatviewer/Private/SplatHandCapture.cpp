@@ -1,4 +1,6 @@
 #include "SplatHandCapture.h"
+#include <initializer_list>
+#include "Serialization/Archive.h"
 #include "HAL/FileManager.h"
 #include "Dom/JsonObject.h"
 #include "Serialization/JsonSerializer.h"
