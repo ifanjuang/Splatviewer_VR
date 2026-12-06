@@ -22,6 +22,7 @@ public:
  bool SelectAssetFrame(int32 FrameIndex,FString& Error);
  UFUNCTION(BlueprintPure, Category="Splatviewer|Library")
  FSplatFolderAsset GetCurrentFolderAsset() const { return CurrentFolderAsset; }
+ const FSplatFolderAsset& GetCurrentFolderAssetRef() const { return CurrentFolderAsset; }
  UFUNCTION(BlueprintPure, Category="Splatviewer|Library")
  int32 GetCurrentFrameIndex() const { return CurrentFrameIndex; }
 private:
