@@ -39,7 +39,85 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
     readonly HashSet<int> visibleIds = new();
     XRHandSubsystem subsystem;
     double lastUpdate = double.NegativeInfinity;
+    XRHandCaptureWriter capture;
+    bool lossRecorded;
+    bool hasCaptureOrigin;
+    Vector3 captureOriginPosition;
+    Quaternion captureOriginRotation;
     public Transform trackingOrigin;
+    public bool captureOnStart = false;
+
+    void Start()
+    {
+        if (captureOnStart) StartCapture();
+    }
+
+    [ContextMenu("Start local hand capture")]
+    public void StartCapture()
+    {
+        if (!Application.isPlaying || capture != null) return;
+        try
+        {
+            string path=System.IO.Path.Combine(Application.persistentDataPath,
+                "xr-hands-"+System.Guid.NewGuid().ToString("N")+".jsonl");
+            capture=new XRHandCaptureWriter(path);
+            hasCaptureOrigin=false; lossRecorded=false;
+            Debug.Log("[XR Hands] Local capture: "+path);
+        }
+        catch (System.Exception e) { Debug.LogWarning("[XR Hands] Capture could not start: "+e.Message); }
+    }
+
+    public void MarkCaptureDiscontinuity()
+    {
+        capture?.MarkDiscontinuity();
+        hasCaptureOrigin=false;
+    }
+
+    [ContextMenu("Stop local hand capture")]
+    public void StopCapture()
+    {
+        var c=capture; capture=null;
+        if (c==null) return;
+        try { c.Dispose(); }
+        catch (System.Exception e) { Debug.LogWarning("[XR Hands] Capture close failed: "+e.Message); }
+    }
+
+    void RecordLoss()
+    {
+        if (capture==null || lossRecorded) return;
+        try
+        {
+            capture.MarkDiscontinuity();
+            capture.RecordLoss(Time.realtimeSinceStartupAsDouble);
+            lossRecorded=true;
+            hasCaptureOrigin=false;
+        }
+        catch (System.Exception e)
+        { Debug.LogWarning("[XR Hands] Capture failed: "+e.Message); StopCapture(); }
+    }
+
+    void RecordHands(XRHandSubsystem source, XRHandSubsystem.UpdateSuccessFlags flags)
+    {
+        if (capture==null) return;
+        try
+        {
+            if (trackingOrigin!=null)
+            {
+                var p=trackingOrigin.position;
+                var q=trackingOrigin.rotation;
+                // Conservative discontinuity gate. Call MarkCaptureDiscontinuity
+                // explicitly for teleport, recenter or asset placement changes.
+                if (hasCaptureOrigin && (Vector3.Distance(p,captureOriginPosition)>.08f ||
+                    Quaternion.Angle(q,captureOriginRotation)>20f))
+                    capture.MarkDiscontinuity();
+                captureOriginPosition=p; captureOriginRotation=q; hasCaptureOrigin=true;
+            }
+            capture.Record(lastUpdate,source,flags,Joints,trackingOrigin);
+            lossRecorded=false;
+        }
+        catch (System.Exception e)
+        { Debug.LogWarning("[XR Hands] Capture failed: "+e.Message); StopCapture(); }
+    }
     public bool showProxies = true;
     public IReadOnlyList<Capsule> Left => left;
     public IReadOnlyList<Capsule> Right => right;
@@ -61,7 +139,7 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
                     break;
                 }
         }
-        if (Time.realtimeSinceStartupAsDouble - lastUpdate > .1) Clear();
+        if (Time.realtimeSinceStartupAsDouble - lastUpdate > .1) { Clear(); RecordLoss(); }
     }
 
     void OnHands(XRHandSubsystem source, XRHandSubsystem.UpdateSuccessFlags flags,
@@ -69,6 +147,7 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
     {
         if (type != XRHandSubsystem.UpdateType.Dynamic) return;
         lastUpdate = Time.realtimeSinceStartupAsDouble;
+        RecordHands(source,flags);
         LeftPinched = Sample(source.leftHand,
             (flags & XRHandSubsystem.UpdateSuccessFlags.LeftHandJoints) != 0,
             false,left,LeftPinched);
@@ -153,13 +232,13 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
     }
     void Detach()
     {
-        if (subsystem!=null) subsystem.updatedHands-=OnHands;
+        if (subsystem!=null) { subsystem.updatedHands-=OnHands; RecordLoss(); }
         subsystem=null; lastUpdate=double.NegativeInfinity; Clear();
     }
-    void OnDisable()=>Detach();
+    void OnDisable() { Detach(); StopCapture(); }
     void OnDestroy()
     {
-        Detach();
+        Detach(); StopCapture();
         foreach (var pair in visuals) Destroy(pair.Value);
         visuals.Clear();
     }
