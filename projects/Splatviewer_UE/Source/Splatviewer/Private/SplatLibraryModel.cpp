@@ -19,8 +19,9 @@ namespace {
  }
 }
 
-void USplatLibraryModel::Initialize(const FString& InitialDirectory) {
- Preferences=Cast<USplatLibraryPreferences>(UGameplayStatics::LoadGameFromSlot(Slot,0));
+void USplatLibraryModel::Initialize(const FString& InitialDirectory,bool bSavePreferences) {
+ bPersistPreferences=bSavePreferences;
+ Preferences=bSavePreferences?Cast<USplatLibraryPreferences>(UGameplayStatics::LoadGameFromSlot(Slot,0)):nullptr;
  if (!Preferences) Preferences=NewObject<USplatLibraryPreferences>(this);
  // Limit corrupt/old preference files and normalize paths. Stale favorites
  // remain removable; they never trigger an automatic import.
@@ -114,6 +115,7 @@ bool USplatLibraryModel::ToggleFavorite(FString& Error) {
 }
 
 bool USplatLibraryModel::Persist(FString& Error) {
+ if (!bPersistPreferences) return true;
  if (!UGameplayStatics::SaveGameToSlot(Preferences,Slot,0)) {
   Error=TEXT("Preferences not saved; changes retained for this session"); return false;
  }
