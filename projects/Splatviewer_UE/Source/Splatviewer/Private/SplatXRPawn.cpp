@@ -51,6 +51,14 @@ void ASplatXRPawn::SetupPlayerInputComponent(UInputComponent* Input) {
 void ASplatXRPawn::Tick(float Dt) {
  Super::Tick(Dt);
  if (!IsLocallyControlled()) return;
+ if (bWaitForNeutral) {
+  Interaction.Reset();
+  const bool bNeutral=FMath::Abs(LeftGrip)<.35f && FMath::Abs(RightGrip)<.35f &&
+   FMath::Abs(ForwardAxis)<StickDeadzone && FMath::Abs(RightAxis)<StickDeadzone &&
+   FMath::Abs(TurnAxis)<StickDeadzone && FMath::Abs(VerticalAxis)<StickDeadzone;
+  if (!bLocomotionBlocked && bNeutral) bWaitForNeutral=false;
+  UpdateTrackedHands(); return;
+ }
  if (UpdateInteraction(Dt) || bLocomotionBlocked) { bSnapReady=false; UpdateTrackedHands(); return; }
  Dt=FMath::Clamp(Dt,0.0f,0.05f);
  const FRotator Yaw(0,Camera->GetComponentRotation().Yaw,0);
