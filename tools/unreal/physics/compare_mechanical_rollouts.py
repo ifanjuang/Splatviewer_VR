@@ -7,7 +7,7 @@ import numpy as np
 from nedo_case import load_case
 from mesh_qualification import qualify_deformation
 
-SCHEMAS = {"gs.xpbd_rollout.v1", "gs.nedo_rollout.v1"}
+SCHEMAS = {"gs.xpbd_rollout.v1", "gs.nedo_rollout.v1", "gs.newton_rollout.v1"}
 
 
 def digest(p):
