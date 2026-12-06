@@ -105,3 +105,39 @@ not wired to live Unity/Unreal poses or the NeDO/Newton contact adapters.
 Next: tracked frame capture/replay, analytic or triangle-based contact and
 CCD, then force-limited local pinch and two-hand contact with common solver
 qualification. Keep global manipulation separate from local physical contact.
+
+## Phase 3 — capture and replay
+
+`gs.xr_hand_capture.v1` is newline-delimited JSON: one header followed by
+consecutive timestamped dual-hand frames. Every frame includes a monotonic
+nanosecond timestamp, sequence, discontinuity epoch, and left/right records.
+Each hand carries its source and 26 ordered joint slots; a joint may be null,
+with independently nullable radius and orientation. Quaternion order xyzw.
+All coordinates are right-handed Y-up meters. No radius or pose is fabricated.
+Source values: optical, controller_estimated, runtime_unclassified, synthetic.
+A source switch does not blend data. A gap above 100 ms or epoch change
+produces no substep samples; consumers must reset contact history and must not
+advance physics across that interval. A missing hand immediately disappears.
+Capture-world trajectories require explicit placement conversion before replay;
+asset-local captures reject double transforms. Moving asset placement requires
+synchronized transform recording, not implemented in this version.
+
+Unity Windows: in play mode enable capture explicitly using
+XRTrackedHandProxies.StartCapture(), its component context menu, or opt-in
+captureOnStart. StopCapture() closes the local JSONL file in
+Application.persistentDataPath. Nothing is uploaded; recording is off by default.
+The current XR runtime does not necessarily reveal the tracking source, so
+records are labelled runtime_unclassified. Unity world pose conversion uses
+(x,y,-z) and (-qx,-qy,qz,qw). Timeout records a null-hand discontinuity.
+Call MarkCaptureDiscontinuity() on teleports/recentering or placement changes;
+large origin jumps also increment the epoch. The synchronous diagnostic file
+writer is not a qualified low-latency production capture path. Unreal native
+capture remains pending; both engines can use the offline format.
+
+    python -m unittest discover -s tools/unreal/physics -p test_xr_hand_capture.py -v
+
+The Python read_capture/write_capture functions validate the schema and reject
+missing records, duplicate JSON keys, nonfinite values, invalid poses and
+nonmonotonic sequence/time. replay_intervals produces bounded capsule samples
+with explicit reset and discarded-ID diagnostics, not fixed-frequency physics
+or CCD. Synthetic tests do not establish native HMD recording correctness.
