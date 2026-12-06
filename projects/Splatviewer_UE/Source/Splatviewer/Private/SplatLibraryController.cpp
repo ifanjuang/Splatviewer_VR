@@ -5,6 +5,7 @@
 #include "Components/InputComponent.h"
 #include "Components/WidgetComponent.h"
 #include "Engine/World.h"
+#include "GameFramework/Actor.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
@@ -33,7 +34,7 @@ void ASplatLibraryController::ToggleLibrary() {
   FParse::Value(FCommandLine::Get(),TEXT("Library="),Initial);
   if (Initial.IsEmpty()) {
    if (const auto* Mode=GetWorld()->GetAuthGameMode<ASplatLabGameMode>()) {
-    const FString Active=Mode->GetCurrentFolderAsset().Directory;
+    const FString Active=Mode->GetCurrentFolderAssetRef().Directory;
     if (!Active.IsEmpty()) Initial=FPaths::GetPath(Active);
    }
   }
