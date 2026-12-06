@@ -17,3 +17,58 @@ Run the environment audit from PowerShell:
 Record exact engine changelist, compiler, driver and candidate commit before compiling. This lab has experimental viewer and XR code, but no packaged UE5.9 or headset qualification. See Qualification.md for the local native renderer inventory command.
 
 Acceptance: packaged external PLY loading, both eyes, deterministic idle rendering, SH0/SH3 fidelity, metric scale, unload/reload, frame-time and memory comparison with Unity. No renderer selected until measured.
+
+
+## Folder asset V1
+
+One asset = one directory. Its immediate PLY files are frames, sorted by
+ASCII natural numeric filename order (case-fold ASCII; original UTF-16
+filename breaks ties). No recursion: library directories, LODs, alternate
+takes and caches must not contribute PLY files to the same asset directory.
+A single PLY is static; multiple PLYs are independent animation frames.
+Example:
+
+    MyAsset/
+      frame_0001.ply
+      frame_0002.ply
+      preview.jpg       (optional)
+      appearance.sapp   (optional candidate)
+      physics.sphys     (optional candidate)
+      asset.json        (optional)
+
+Optional UTF-8 JSON (at most 64 KiB):
+    {"schema_version":1,"fps":30,"source_scale":1.0}
+
+FPS range 1..240, omitted means unspecified; source_scale range 1e-6..1e6,
+default 1, applied once after the backend's native units conversion. No
+manifest paths, source digests, temporal correspondence or topology inferred.
+A malformed manifest is rejected; no original files are changed. All direct
+PLY files belong to the sequence; place other PLYs outside it. Maximum
+100000 frames. Sidecar names are conventional and their presence is not
+compatibility. Never activate physics or materials without frame-specific
+provenance and binding checks.
+
+Launch an existing Guwinston lab with -Asset="Q:\Assets\MyAsset" -desktop
+or -vr. Existing -Splat and -Appearance remain supported separately.
+USplatFolderAssetLibrary::InspectAsset and ASplatLabGameMode::OpenAssetFolder /
+SelectAssetFrame are the Blueprint-facing shared UI entrypoints. Opens first
+frame; manual frame selection preserves current placement, using synchronous
+import. Submitted is not GPU-ready. No realtime playback, prefetch, UMG
+widget, auto-facing or LOD activation yet. Native automation test:
+Splatviewer.Library.FolderAsset (UE Editor required). No UE compile here.
+
+## Fixed skeleton policy
+
+If a qualified skeleton exists, capture its initial **posed** transforms
+(not T/bind pose) in asset-local metric space when physics starts.
+All bones are kinematic: no gravity, no contact-driven movement and no
+ragdoll by default. Gravity acts on free soft tissue, clothing and other
+deformable nodes. True rigid attachment nodes stay fixed to the captured
+bone frames; compliant attachments retain their own stiffness/damping.
+Do not freeze all vertices with bone weights. Global viewer grab/rotate/scale
+changes placement of the entire asset, not the local skeletal pose.
+Reset/restart captures the chosen initial pose explicitly. Playback remains
+separate; interactive animation with moving bone targets is a future opt-in,
+not implicit. Without qualified bone/attachment data, do not invent anchors.
+The fixed_skeleton.py CPU reference supplies frozen attachment targets;
+the gravity regression uses XPBD. Not yet connected to a live UE rig or solver.
