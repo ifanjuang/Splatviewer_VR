@@ -70,3 +70,38 @@ No Unity build, feature serialization or HMD test has been executed.
 
 CPU geometry reference:
     python -m unittest discover -s tools/unreal/physics -p test_xr_hand_proxy.py -v
+
+## Phase 2 — offline pressure bridge
+
+xr_hand_contact.py requires an explicit orthogonal basis (including reflection
+for handedness), meters-per-unit scale and origin in mechanical meters. A
+nonuniform scale is rejected. The caller must change the tracking epoch on
+recenter, teleport or asset/placement discontinuity. A lost proxy disappears
+immediately; newly acquired proxies need two consecutive valid samples.
+Default engineering limits: 3 m/s combined endpoint/radius travel, 2 mm
+maximum sampled travel and at most 32 substeps. Reject rather than teleport
+an invalid primitive. This is bounded sampling, not continuous collision.
+
+The first contact model is an explicit unilateral nodal penalty on rest
+boundary tributary area. It selects the deepest proxy per hand per node to
+avoid overlapping-capsule overcount; the two hands remain independent.
+Pressure gradient 2e6 Pa/m, pressure cap 20 kPa, net nodal force cap 2 N
+are synthetic diagnostic settings, not measured tissue safety limits.
+Pinned or interior nodes receive no penalty. Undefined centerline normals
+are flagged. No friction, adhesion, grasp, triangle-interior contact or CCD.
+
+Run the synthetic press/release trajectory:
+
+    python tools/unreal/physics/xr_press_fixture.py --out xr-press
+    python -m unittest discover -s tools/unreal/physics -p test_xr_hand_contact.py -v
+
+The fixture presses a sphere representing one fingertip into a 60 mm cube
+with a fixed bottom, then withdraws it. Default 120 frames at 300 Hz; 4x4x4
+cells, 384 tets. Reports contain sampled nodal penetration, displacement,
+minimum J and mean absolute local volume drift. Completion is not runtime
+qualification. A nodal penalty can miss contact between surface nodes and
+cannot guarantee nonpenetration. This phase is an offline CPU reference,
+not wired to live Unity/Unreal poses or the NeDO/Newton contact adapters.
+Next: tracked frame capture/replay, analytic or triangle-based contact and
+CCD, then force-limited local pinch and two-hand contact with common solver
+qualification. Keep global manipulation separate from local physical contact.
