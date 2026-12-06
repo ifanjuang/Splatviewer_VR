@@ -2,6 +2,8 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
 #include "SpatialInteraction.h"
+#include "SplatTrackedHand.h"
+#include "SplatHandCapture.h"
 #include "SplatXRPawn.generated.h"
 class USceneComponent;
 class UCameraComponent;
@@ -12,6 +14,10 @@ class SPLATVIEWER_API ASplatXRPawn : public APawn {
 public:
  ASplatXRPawn();
  virtual void BeginPlay() override;
+ virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+ UFUNCTION(BlueprintCallable, Category="Hands") bool StartHandCapture();
+ UFUNCTION(BlueprintCallable, Category="Hands") void StopHandCapture();
+ UFUNCTION(BlueprintCallable, Category="Hands") void MarkHandCaptureDiscontinuity();
  virtual void Tick(float DeltaSeconds) override;
  virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
  UPROPERTY(EditAnywhere, Category="Locomotion") float MoveSpeedCm=250.0f;
@@ -23,7 +29,15 @@ public:
  UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
  UPROPERTY(EditAnywhere, Category="Manipulation", meta=(ClampMin="0.05",ClampMax="1.0")) float GrabPrecisionGain=1.0f;
  UPROPERTY(EditAnywhere, Category="Manipulation") bool bAdaptiveGrabRotation=true;
+ UPROPERTY(EditAnywhere, Category="Hands") bool bShowHandProxies=true;
+ const FSplatTrackedHand& GetTrackedHand(bool bRight) const { return bRight?RightHand:LeftHand; }
 private:
+ FSplatTrackedHand LeftHand, RightHand;
+ FSplatHandCapture HandCapture;
+ bool bCaptureOriginValid=false;
+ FTransform CaptureOrigin;
+ double CaptureStartSeconds=0;
+ void UpdateTrackedHands();
  FSpatialInteraction Interaction;
  uint64 ActiveRequestId=0;
  float LeftGrip=0, RightGrip=0;

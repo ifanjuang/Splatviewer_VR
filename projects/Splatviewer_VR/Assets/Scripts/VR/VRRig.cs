@@ -42,6 +42,9 @@ public class VRRig : MonoBehaviour
         ApplySpawnPoint();
         ApplyCameraOffset();
         ApplyNearClip();
+        var hands = GetComponent<XRTrackedHandProxies>();
+        if (hands == null) hands = gameObject.AddComponent<XRTrackedHandProxies>();
+        if (hands.trackingOrigin == null) hands.trackingOrigin = cameraOffset != null ? cameraOffset : transform;
     }
 
     void OnEnable()
