@@ -141,3 +141,41 @@ missing records, duplicate JSON keys, nonfinite values, invalid poses and
 nonmonotonic sequence/time. replay_intervals produces bounded capsule samples
 with explicit reset and discarded-ID diagnostics, not fixed-frequency physics
 or CCD. Synthetic tests do not establish native HMD recording correctness.
+
+## Phase 4 — Unreal capture and Newton native pressure contact
+
+Unreal: start opt-in capture with -vr -CaptureHands or StartHandCapture()
+on the local pawn, stop with StopHandCapture() or EndPlay. Files live under
+Saved/HandCaptures. Uses the same JSONL contract as Unity, with UE world
+centimeters converted via (Y,Z,-X)/WorldToMeters and quaternion vector
+(-qy,-qz,qx). Both sides are marked runtime_unclassified. The writer marks
+large pose jumps, long gaps, asset changes and placement manipulation as
+discontinuities. Explicit MarkHandCaptureDiscontinuity is available for
+other recenter/teleport operations. Per-joint validity is not exposed by
+FXRHandTrackingState; native capture correctness still requires HMD testing.
+No automatic recording or uploads. This synchronous writer is diagnostic.
+
+Shared xr_press_case.py now provides both fixed-radius spheres and fixed
+length capsules along local Z, identical node topology and load trajectory.
+Conventional isotropic K=E/[3(1-2nu)] replaces the previous illustrative
+40 kPa bulk modulus in the XPBD fixture. The reduced XPBD material/contact
+law is still not constitutively identical to Newton. Re-run prior baselines.
+
+    python tools/unreal/physics/xr_press_fixture.py --probe capsule --out xpbd-capsule
+    python tools/unreal/physics/newton_xr_press.py --probe capsule --out newton-capsule
+
+The new Newton 1.8.0 runner uses native ModelBuilder particles, tets, a
+kinematic rigid probe and CollisionPipeline; external rigid motion is
+prescribed in state_out while state_in retains its previous pose. See
+https://newton-physics.github.io/newton/1.8.0/api/_generated/newton.ModelBuilder.html
+and https://newton-physics.github.io/newton/1.8.0/api/_generated/newton.CollisionPipeline.html.
+No explicit XPBD penalty force is injected. Contacts are refreshed at each
+sample; capacity saturation aborts. The initial benchmark is frictionless,
+DAT off, self-contact off; the one-way kinematic probe is not restrained
+by contact. The solver uses particle-shape contacts, not full triangle CCD.
+Candidate counts are not contact force measurements. CPU reference tests
+exercise fixture and XPBD; Newton must still be executed on a real device.
+Do not enable DAT blindly: Newton 1.8 rejects DAT in external rigid-solver
+mode and does not truncate externally moved kinematic poses. A future
+compliant dynamic hand proxy with solver-owned contact pipeline is needed
+for joint truncation; capture replay must be resampled to fixed timesteps.
