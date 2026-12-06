@@ -30,7 +30,6 @@ UButton* USplatLibraryWidget::AddButton(UVerticalBox* Box,const TCHAR* Label) {
  Text->SetText(FText::FromString(Label));
  FSlateFontInfo Font=Text->GetFont(); Font.Size=20; Text->SetFont(Font);
  Button->AddChild(Text);
- Button->SetIsFocusable(false);
  Box->AddChildToVerticalBox(Button)->SetPadding(FMargin(2));
  return Button;
 }
@@ -76,6 +75,7 @@ TSharedRef<SWidget> USplatLibraryWidget::RebuildWidget() {
   AddButton(Right,TEXT("Add / remove favorite"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::ToggleFavorite);
   AddButton(Right,TEXT("Previous frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::PreviousFrame);
   AddButton(Right,TEXT("Next frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::NextFrame);
+  if (bVR) AddText(Main,16)->SetText(FText::FromString(TEXT("Right stick click: close | Left stick: select | A: open | B: parent | X: favorite | Y: favorites | Left stick click: open current | Right stick X: frame")));
   Status=AddText(Main,16);
   AddButton(Main,TEXT("Close"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::ClosePanel);
  }
@@ -89,7 +89,7 @@ void USplatLibraryWidget::SetStatus(const FString& Message) {
 
 void USplatLibraryWidget::RefreshView() {
  if (!Model || !Listing || !Details || !Location) return;
- Location->SetText(FText::FromString(Model->IsFavoritesView()?TEXT("Favorites"):Model->GetDirectory()));
+ Location->SetText(FText::FromString(Model->IsFavoritesView()?FString(TEXT("Favorites")):Model->GetDirectory()));
  const auto& Entries=Model->GetEntries();
  const int32 Selected=Model->GetSelection();
  const int32 Start=FMath::Max(0,Selected-3);
