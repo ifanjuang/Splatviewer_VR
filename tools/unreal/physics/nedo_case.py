@@ -86,7 +86,7 @@ def compression_case(steps=120, strain=.2, cells=3):
     """
     from tissue_field import Tissue
     from volume_fixture import build
-    if type(steps) is not int or steps < 1 or type(cells) is not int or not 1 <= cells <= 16:
+    if type(steps) is not int or steps < 1 or type(cells) is not int or not 2 <= cells <= 16:
         raise ValueError("Invalid fixture resolution")
     if not np.isfinite(strain) or not 0 < strain < .5:
         raise ValueError("Invalid strain")
@@ -94,7 +94,7 @@ def compression_case(steps=120, strain=.2, cells=3):
     x, _, elements = build(cells, cells, cells, (size,)*3,
                            Tissue(20000., 20000., 40000., 1000., 0., 0.))
     x = np.asarray(x)
-    t = np.asarray([e.ids for e in elements], dtype=np.int64)
+    t = np.asarray([e.indices for e in elements], dtype=np.int64)
     regions = (x[t].mean(axis=1)[:, 0] >= size/2).astype(np.int64)
     pins = np.isclose(x[:, 1], 0) | np.isclose(x[:, 1], size)
     targets = np.repeat(x[pins][None], steps+1, axis=0)
