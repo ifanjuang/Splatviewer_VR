@@ -43,7 +43,7 @@ void FSplatTrackedHand::Update(const FXRHandTrackingState& S, bool bRight, float
     {
         const int32 J=Tips[I];
         if (Valid(J) && FVector::Distance(S.HandKeyLocations[J],S.HandKeyLocations[1])<=.30*Scale)
-            Capsules.Add({Offset+UE_ARRAY_COUNT(Segments)+I,S.HandKeyLocations[J],
+            Capsules.Add({Offset+static_cast<int32>(UE_ARRAY_COUNT(Segments))+I,S.HandKeyLocations[J],
                           S.HandKeyLocations[J],S.HandKeyRadii[J]});
     }
     if (!Valid(5)||!Valid(10)) { bPinched=false; return; }
