@@ -4,31 +4,25 @@ import json
 from pathlib import Path
 import numpy as np
 from mesh_qualification import qualify_deformation
-from tissue_field import Tissue
-from volume_fixture import build
+from xr_press_case import press_case
 from xpbd_reference import Edge, ReferenceSolver
-from xr_hand_proxy import Capsule
 from xr_hand_contact import boundary_areas, contact_forces, interpolate
 
 
-def run_press(*,steps=120,cells=4,iterations=12):
+def run_press(*,steps=120,cells=4,iterations=12,probe="sphere"):
     if (type(steps) is not int or steps<4 or steps%2 or type(cells) is not int
             or not 2<=cells<=8 or type(iterations) is not int or iterations<1):
         raise ValueError("Invalid fixture settings")
-    size=.06
-    dt=1/300
-    tissue=Tissue(20000.,20000.,40000.,1000.,0.,0.)
-    x,m,t=build(cells,cells,cells,(size,)*3,tissue)
-    x=np.asarray(x); m=np.asarray(m)
-    ids=np.asarray([e.indices for e in t])
-    free=x[:,1]>1e-8
+    case=press_case(steps,cells,probe)
+    dt=case["dt"]
+    x,m,t,ids,free=(case[k] for k in ("rest","mass","tets","indices","free"))
     area=boundary_areas(x,ids)
     # A reduced spring network, not an anatomically calibrated continuum.
     # Per-tet contributions use the same local volume weighting as the
     # diagnostic XPBD baseline. No solver internals modified.
     from itertools import combinations
     stiff={}
-    mu=20000./(2*(1+.4))
+    mu=case["mu"]
     for tet in ids:
         v=np.linalg.det((x[tet[1:]]-x[tet[:1]]).T)/6
         for a,b in combinations(sorted(map(int,tet)),2):
@@ -37,19 +31,12 @@ def run_press(*,steps=120,cells=4,iterations=12):
     edges=[Edge(a,b,float(np.linalg.norm(x[a]-x[b])),float(1/k))
            for (a,b),k in sorted(stiff.items())]
     solver=ReferenceSolver(x,np.where(free,1/m,0.),edges,tets=t)
-    radius=.012
-    # Index fingertip sphere, synthetic (not actual tracked data).
-    # Start clear by 3 mm, press nominally 6 mm, return clear.
-    def proxy(i):
-        u=1-abs(2*i/steps-1)
-        p=np.array([size/2,size+radius+.003-.009*u,size/2])
-        return (Capsule(33,p,p,radius),)
-    prev=proxy(0)
+    prev=(case["probes"][0],)
     frames=[x.copy()]
     history=[]
     failure=None
     for i in range(1,steps+1):
-        cur=proxy(i)
+        cur=(case["probes"][i],)
         samples,dropped=interpolate(prev,cur,dt)
         if dropped:
             failure="unexpected trajectory discontinuity"
@@ -81,7 +68,7 @@ def run_press(*,steps=120,cells=4,iterations=12):
             failure=f"{type(e).__name__}: {e}"
             break
     report=dict(schema="gs.xr_press_diagnostic.v1",completed=failure is None and len(history)==steps,
-                failure=failure,steps=len(history),requested_steps=steps,dt=dt,
+                failure=failure,steps=len(history),requested_steps=steps,dt=dt,probe=probe,
                 contact_observed=any(q["sampled_contact"] for q in history),
                 peak_sampled_penetration_m=max((q["sampled_peak_penetration_m"] for q in history),default=0.),
                 peak_displacement_m=max((q["max_displacement_m"] for q in history),default=0.),
@@ -96,8 +83,9 @@ if __name__=="__main__":
     p.add_argument("--steps",type=int,default=120)
     p.add_argument("--cells",type=int,default=4)
     p.add_argument("--iterations",type=int,default=12)
+    p.add_argument("--probe",choices=("sphere","capsule"),default="sphere")
     a=p.parse_args()
-    frames,tets,r=run_press(steps=a.steps,cells=a.cells,iterations=a.iterations)
+    frames,tets,r=run_press(steps=a.steps,cells=a.cells,iterations=a.iterations,probe=a.probe)
     a.out.mkdir(parents=True,exist_ok=False)
     np.savez(a.out/"press.npz",positions=frames,tets=tets,times=np.arange(len(frames))*r["dt"])
     (a.out/"report.json").write_text(json.dumps(r,indent=2,allow_nan=False)+"\n")
