@@ -6,6 +6,7 @@
 #include "MotionControllerComponent.h"
 #include "HeadMountedDisplayFunctionLibrary.h"
 #include "Engine/World.h"
+#include "DrawDebugHelpers.h"
 #include "GameFramework/WorldSettings.h"
 
 ASplatXRPawn::ASplatXRPawn() {
@@ -44,7 +45,7 @@ void ASplatXRPawn::SetupPlayerInputComponent(UInputComponent* Input) {
 void ASplatXRPawn::Tick(float Dt) {
  Super::Tick(Dt);
  if (!IsLocallyControlled()) return;
- if (UpdateInteraction(Dt) || bLocomotionBlocked) { bSnapReady=false; return; }
+ if (UpdateInteraction(Dt) || bLocomotionBlocked) { bSnapReady=false; UpdateTrackedHands(); return; }
  Dt=FMath::Clamp(Dt,0.0f,0.05f);
  const FRotator Yaw(0,Camera->GetComponentRotation().Yaw,0);
  const auto Dead=[this](float V){return FMath::Abs(V)>StickDeadzone ? V : 0.0f;};
@@ -60,6 +61,7 @@ void ASplatXRPawn::Tick(float Dt) {
  } else Angle=Dead(TurnAxis)*TurnSpeedDegrees*Dt;
  AddActorWorldRotation(FRotator(0,Angle,0));
  AddActorWorldOffset(Pivot-Camera->GetComponentLocation());
+ UpdateTrackedHands();
 }
 
 bool ASplatXRPawn::UpdateInteraction(float Dt) {
@@ -74,4 +76,29 @@ bool ASplatXRPawn::UpdateInteraction(float Dt) {
   if (!Mode->ApplyPlacement(Out)) Interaction.Reset();
  }
  return Interaction.IsBlockingNavigation();
+}
+
+void ASplatXRPawn::UpdateTrackedHands()
+{
+ UWorld* World=GetWorld();
+ if (!World) { LeftHand=FSplatTrackedHand{}; RightHand=FSplatTrackedHand{}; return; }
+ const float Scale=World->GetWorldSettings()->WorldToMeters;
+ for (int32 I=0; I<2; ++I)
+ {
+  const bool bRight=I==1;
+  FSplatTrackedHand& Hand=bRight?RightHand:LeftHand;
+  FXRHandTrackingState State;
+  UHeadMountedDisplayFunctionLibrary::GetHandTrackingState(
+   this,EXRSpaceType::UnrealWorldSpace,bRight?EControllerHand::Right:EControllerHand::Left,State);
+  Hand.Update(State,bRight,Scale);
+  if (!bShowHandProxies) continue;
+  const FColor Color=bRight?FColor::Cyan:FColor::Green;
+  for (const FSplatHandCapsule& C:Hand.Capsules)
+  {
+   const FVector D=C.B-C.A;
+   if (D.IsNearlyZero()) DrawDebugSphere(World,C.A,C.Radius,12,Color,false,0.f,0,.1f);
+   else DrawDebugCapsule(World,(C.A+C.B)*.5f,D.Size()*.5f+C.Radius,C.Radius,
+                        FQuat::FindBetweenNormals(FVector::UpVector,D.GetSafeNormal()),Color,false,0.f,0,.1f);
+  }
+ }
 }
