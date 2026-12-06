@@ -18,6 +18,8 @@ void ASplatLabGameMode::StartPlay() {
  FString AppearancePath;
  FString SplatPath;
  FString BindingPhysicsPath;
+ FString AssetDirectory;
+ const bool bHasFolder=FParse::Value(FCommandLine::Get(),TEXT("Asset="),AssetDirectory);
  FParse::Value(FCommandLine::Get(),TEXT("BindingPhysics="),BindingPhysicsPath);
  const bool bHasAppearance=FParse::Value(
   FCommandLine::Get(),TEXT("Appearance="),AppearancePath
@@ -25,6 +27,17 @@ void ASplatLabGameMode::StartPlay() {
  const bool bHasSplat=FParse::Value(
   FCommandLine::Get(),TEXT("Splat="),SplatPath
  );
+
+ if (bHasFolder) {
+  if (bHasAppearance || bHasSplat || !BindingPhysicsPath.IsEmpty()) {
+   UE_LOG(LogTemp,Error,TEXT("-Asset cannot be combined with -Splat, -Appearance or -BindingPhysics"));
+   return;
+  }
+  FString Error;
+  if (!OpenAssetFolder(AssetDirectory,Error))
+   UE_LOG(LogTemp,Error,TEXT("Asset folder import failed: %s"),*Error);
+  return;
+ }
 
  if (bHasAppearance) {
   if (!BindingPhysicsPath.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("-BindingPhysics currently supports direct -Splat diagnostics only"));
@@ -94,6 +107,8 @@ void ASplatLabGameMode::StartPlay() {
 }
 void ASplatLabGameMode::EndPlay(const EEndPlayReason::Type Reason) {
  bPlacementAvailable=false;
+ CurrentFrameIndex=INDEX_NONE;
+ CurrentFolderAsset=FSplatFolderAsset{};
 
  if (AppearanceActor) {
   AppearanceActor->UnloadAppearance();
@@ -143,4 +158,49 @@ bool ASplatLabGameMode::ApplyPlacement(const FTransform& Value) {
  if (!Renderer || !Renderer->SetPlacement(Value)) return false;
  Placement=Value;
  return true;
+}
+
+bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 FrameIndex,const FTransform& NewPlacement,FString& Error) {
+ check(IsInGameThread());
+ Error.Reset();
+ if (!Folder.Frames.IsValidIndex(FrameIndex)) { Error=TEXT("Frame index out of range"); return false; }
+ if (!FPaths::FileExists(Folder.Frames[FrameIndex])) { Error=TEXT("Frame file missing"); return false; }
+ if (!Renderer) Renderer=MakeUnique<FGuwinstonRenderer>(GetWorld());
+ FSplatLoadRequest Request;
+ Request.AbsolutePath=Folder.Frames[FrameIndex];
+ Request.UniformSourceScale=Folder.SourceScale;
+ Request.Placement=NewPlacement;
+ // Sidecars are discovery candidates only. Never apply them to an arbitrary frame.
+ if (!Renderer->BeginLoad(Request)) {
+  Error=Renderer->GetStatus().Error;
+  if (!AppearanceActor) { bPlacementAvailable=false; CurrentFrameIndex=INDEX_NONE; }
+  return false;
+ }
+ if (AppearanceActor) {
+  AppearanceActor->UnloadAppearance();
+  AppearanceActor->Destroy();
+  AppearanceActor=nullptr;
+ }
+ Placement=NewPlacement;
+ bPlacementAvailable=true;
+ CurrentFrameIndex=FrameIndex;
+ UE_LOG(LogTemp,Display,TEXT("Asset frame submitted %d/%d; GPU readiness not verified"),
+   FrameIndex+1,Folder.Frames.Num());
+ return true;
+}
+
+bool ASplatLabGameMode::OpenAssetFolder(const FString& Directory,FString& Error) {
+ FSplatFolderAsset Candidate;
+ if (!USplatFolderAssetLibrary::InspectAsset(Directory,Candidate,Error)) return false;
+ if (!SubmitFolderFrame(Candidate,0,FTransform::Identity,Error)) return false;
+ CurrentFolderAsset=MoveTemp(Candidate);
+ UE_LOG(LogTemp,Display,TEXT("Folder asset: %s (%d frames, fps=%g; 0 means unspecified)"),
+    *CurrentFolderAsset.Directory,CurrentFolderAsset.Frames.Num(),CurrentFolderAsset.FPS);
+ return true;
+}
+
+bool ASplatLabGameMode::SelectAssetFrame(int32 FrameIndex,FString& Error) {
+ if (FrameIndex==CurrentFrameIndex && bPlacementAvailable) { Error.Reset(); return true; }
+ // Manual frame selection only until an asynchronous resident-frame backend exists.
+ return SubmitFolderFrame(CurrentFolderAsset,FrameIndex,Placement,Error);
 }
