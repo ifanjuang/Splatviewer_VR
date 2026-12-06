@@ -36,6 +36,7 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
     readonly float[] radii = new float[26];
     readonly bool[] valid = new bool[26];
     readonly Dictionary<int, GameObject> visuals = new();
+    readonly HashSet<int> visibleIds = new();
     XRHandSubsystem subsystem;
     double lastUpdate = double.NegativeInfinity;
     public Transform trackingOrigin;
@@ -116,9 +117,10 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
 
     void LateUpdate()
     {
-        foreach (var pair in visuals) pair.Value.SetActive(false);
-        if (!showProxies) return;
-        Draw(left); Draw(right);
+        visibleIds.Clear();
+        if (showProxies) { Draw(left); Draw(right); }
+        foreach (var pair in visuals)
+            if (!visibleIds.Contains(pair.Key) && pair.Value.activeSelf) pair.Value.SetActive(false);
     }
 
     void Draw(List<Capsule> data)
@@ -138,7 +140,8 @@ public sealed class XRTrackedHandProxies : MonoBehaviour
             obj.transform.SetPositionAndRotation((c.A+c.B)*.5f,
                 d.sqrMagnitude>1e-10f?Quaternion.FromToRotation(Vector3.up,d.normalized):Quaternion.identity);
             obj.transform.localScale=new Vector3(2*c.Radius,d.magnitude*.5f+c.Radius,2*c.Radius);
-            obj.SetActive(true);
+            visibleIds.Add(c.Id);
+            if (!obj.activeSelf) obj.SetActive(true);
         }
     }
 
