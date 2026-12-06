@@ -72,3 +72,31 @@ positions, pin residuals, inversions and principal stretches. It reports
 free-node RMS differences only on common frames and never qualifies a
 partial rollout. CPU reference vs GPU step timings must not be interpreted
 as a runtime speedup. Neither backend enables contacts in this fixture.
+
+## Native Newton reference and additional loading protocols
+
+Newton v1.8.0 native ModelBuilder.add_particle/add_tetrahedron APIs preserve
+rest IDs, per-element Lamé parameters and lumped particle masses. Call color()
+before finalize(). Initialize simulation state separately from model rest.
+Massless pinned particles are prescribed before each step; output residuals
+are checked without post-correcting positions. Contacts are disabled. The
+Newton stable Neo-Hookean kernel internally converts conventional lambda to
+lambda+mu; do NOT apply that shift again. NeDO's default lame_shift=True
+performs the corresponding conversion. XPBD remains a reduced model.
+
+From the repository root, using separate solver environments:
+
+    python tools/unreal/physics/mechanical_protocols.py shear shear.npz
+    python tools/unreal/physics/newton_case_runner.py shear.npz --out newton-shear
+    python tools/unreal/physics/xpbd_case_runner.py shear.npz --out xpbd-shear
+    python tools/unreal/physics/compare_mechanical_rollouts.py shear.npz newton-shear xpbd-shear
+
+Protocol names: compression, shear, flexion (rigid top plate rotation in
+radians about the lower plate center), release (compression then return to
+original boundary positions; not free relaxation). All keep the same rest
+mesh, material assignment, dt and pin IDs. Default amplitude .2 denotes
+20% compression/shear or .2 rad flexion. None constitutes an anatomical
+joint or contact test. Native Newton GPU execution remains unqualified;
+CPU tests cover conversion and the reference XPBD protocols only. Host
+copies in the Newton diagnostic runner make its timings unsuitable for
+real-time ranking. Contact tests require a new explicit case schema.
