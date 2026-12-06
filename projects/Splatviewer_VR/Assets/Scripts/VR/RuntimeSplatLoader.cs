@@ -40,6 +40,10 @@ public class RuntimeSplatLoader : MonoBehaviour
     /// <summary>Maximum bytes allowed for the preload cache (0 = unlimited).</summary>
     public long PreloadBudgetBytes { get { lock (_preloadLock) return _preloadBudgetBytes; } }
 
+    // Opt-in diagnostic until asset-sidecar import and cache qualification land.
+    static readonly bool CaptureSourceIdentity = Array.Exists(Environment.GetCommandLineArgs(),
+        a => string.Equals(a, "-SplatIdentity", StringComparison.OrdinalIgnoreCase));
+
     sealed class PreparedRuntimeAsset
     {
         public string filePath;
@@ -52,8 +56,10 @@ public class RuntimeSplatLoader : MonoBehaviour
         public byte[] otherData;
         public byte[] colorData;
         public byte[] shData;
+        public string sourceSha256;
+        public int[] packedToSource;
 
-        public long TotalBytes => (long)(posData?.Length ?? 0) + (otherData?.Length ?? 0) + (colorData?.Length ?? 0) + (shData?.Length ?? 0);
+        public long TotalBytes => (long)(posData?.Length ?? 0) + (otherData?.Length ?? 0) + (colorData?.Length ?? 0) + (shData?.Length ?? 0) + 4L * (packedToSource?.Length ?? 0);
     }
 
     void Awake()
@@ -94,7 +100,7 @@ public class RuntimeSplatLoader : MonoBehaviour
             // SPX: variable block-based, typically 3-5x compression
             // SOG: similar to SPZ
             // RAM per splat (Float32): pos(12) + other(16) + color(16) + SH(192) = 236 bytes
-            const long ramPerSplat = 236;
+            long ramPerSplat = 236 + (CaptureSourceIdentity && ext == ".ply" ? 4 : 0);
 
             long diskSize = fi.Length;
             long estimatedSplats;
@@ -687,13 +693,15 @@ public class RuntimeSplatLoader : MonoBehaviour
     {
         var swStep = System.Diagnostics.Stopwatch.StartNew();
 
-        var splats = ReadInputSplats(filePath);
+        string sourceSha256 = null;
+        bool capture = CaptureSourceIdentity && string.Equals(Path.GetExtension(filePath), ".ply", StringComparison.OrdinalIgnoreCase);
+        var splats = capture ? ReadPlyWithIdentity(filePath, out sourceSha256) : ReadInputSplats(filePath);
         if (splats == null || splats.Length == 0)
             return null;
         long msRead = swStep.ElapsedMilliseconds;
 
         swStep.Restart();
-        MortonReorder(splats, out float3 bMin, out float3 bMax);
+        MortonReorderCore(splats, capture, out float3 bMin, out float3 bMax, out int[] packedToSource);
         long msMorton = swStep.ElapsedMilliseconds;
 
         swStep.Restart();
@@ -708,7 +716,9 @@ public class RuntimeSplatLoader : MonoBehaviour
             posData = PackPositions(splats),
             otherData = PackOther(splats),
             colorData = PackColor(splats),
-            shData = PackSH(splats)
+            shData = PackSH(splats),
+            sourceSha256 = sourceSha256,
+            packedToSource = packedToSource
         };
         long msPack = swStep.ElapsedMilliseconds;
 
@@ -746,6 +756,8 @@ public class RuntimeSplatLoader : MonoBehaviour
         asset.runtimeOtherData = prepared.otherData;
         asset.runtimeColorData = prepared.colorData;
         asset.runtimeSHData = prepared.shData;
+        if (prepared.packedToSource != null)
+            asset.SetRuntimeSourceRows(prepared.sourceSha256, prepared.packedToSource);
         asset.SetDataHash(new Hash128((uint)prepared.splatCount, (uint)GaussianSplatAsset.kCurrentVersion, 0, (uint)prepared.filePath.GetHashCode()));
         return asset;
     }
@@ -831,7 +843,23 @@ public class RuntimeSplatLoader : MonoBehaviour
     static SplatData[] ReadPly(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read);
-        using var reader = new BinaryReader(fs, Encoding.ASCII);
+        return ReadPlyCore(fs);
+    }
+
+    static SplatData[] ReadPlyWithIdentity(string path, out string sha256)
+    {
+        // Windows: hold the same read-only handle with no write/delete sharing.
+        // Hash every original byte, including metadata elements, then decode.
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        sha256 = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        fs.Position = 0;
+        return ReadPlyCore(fs);
+    }
+
+    static SplatData[] ReadPlyCore(FileStream fs)
+    {
+        using var reader = new BinaryReader(fs, Encoding.ASCII, true);
 
         // Read exact header bytes; do not scan binary payload for a marker.
         var props = new List<string>();
@@ -1156,6 +1184,11 @@ public class RuntimeSplatLoader : MonoBehaviour
 
     static void MortonReorder(SplatData[] splats, out float3 bMin, out float3 bMax)
     {
+        MortonReorderCore(splats, false, out bMin, out bMax, out _);
+    }
+
+    static void MortonReorderCore(SplatData[] splats, bool capture, out float3 bMin, out float3 bMax, out int[] packedToSource)
+    {
         // Compute bounds while building Morton keys (folds two O(N) passes into one)
         bMin = float.PositiveInfinity;
         bMax = float.NegativeInfinity;
@@ -1198,6 +1231,8 @@ public class RuntimeSplatLoader : MonoBehaviour
         }
 
         Array.Sort(keys, indices);
+        // Save the actual permutation, including any tie ordering, before cycles erase it.
+        packedToSource = capture ? (int[])indices.Clone() : null;
 
         // Sorted indices map destination to source. Follow each cycle in that
         // direction, keeping the complete splat together and using one temporary.
