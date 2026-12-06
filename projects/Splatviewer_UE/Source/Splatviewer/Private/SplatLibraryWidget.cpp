@@ -115,7 +115,7 @@ void USplatLibraryWidget::RefreshView() {
   if (!IFileManager::Get().DirectoryExists(*Path)) Info=TEXT("Folder unavailable");
  }
  if (const auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
-  const FSplatFolderAsset Loaded=Mode->GetCurrentFolderAsset();
+  const FSplatFolderAsset& Loaded=Mode->GetCurrentFolderAssetRef();
   if (Mode->GetCurrentFrameIndex()!=INDEX_NONE)
    Info+=FString::Printf(TEXT("\n\nSubmitted: %s\nFrame %d / %d"),*FPaths::GetCleanFilename(Loaded.Directory),
       Mode->GetCurrentFrameIndex()+1,Loaded.Frames.Num());
@@ -150,7 +150,7 @@ void USplatLibraryWidget::NavigateAddress() {
 void USplatLibraryWidget::StepFrame(int32 Delta) {
  auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr;
  if (!Mode) return;
- const auto Asset=Mode->GetCurrentFolderAsset();
+ const auto& Asset=Mode->GetCurrentFolderAssetRef();
  if (Asset.Frames.IsEmpty()) return;
  const int32 Index=FMath::Clamp(Mode->GetCurrentFrameIndex()+Delta,0,Asset.Frames.Num()-1);
  FString Error;
