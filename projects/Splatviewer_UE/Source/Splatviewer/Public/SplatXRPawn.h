@@ -25,7 +25,7 @@ public:
  UPROPERTY(EditAnywhere, Category="Locomotion") float SnapAngle=45.0f;
  UPROPERTY(EditAnywhere, Category="Locomotion") bool bSnapTurn=true;
  UPROPERTY(EditAnywhere, Category="Locomotion") float StickDeadzone=0.2f;
- void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; };
+ void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; bWaitForNeutral=true; Interaction.Reset(); }
  UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
  UPROPERTY(EditAnywhere, Category="Manipulation", meta=(ClampMin="0.05",ClampMax="1.0")) float GrabPrecisionGain=1.0f;
  UPROPERTY(EditAnywhere, Category="Manipulation") bool bAdaptiveGrabRotation=true;
@@ -46,6 +46,7 @@ private:
  bool UpdateInteraction(float Dt);
  bool bSnapReady=true;
  bool bLocomotionBlocked=false;
+ bool bWaitForNeutral=false;
  float ForwardAxis=0, RightAxis=0, TurnAxis=0, VerticalAxis=0;
  void Forward(float V) { ForwardAxis=V; }
  void Right(float V) { RightAxis=V; }
