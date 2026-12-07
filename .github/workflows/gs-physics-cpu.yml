@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "tools/unreal/physics/**"
+      - "tools/unreal/PrepareRenderer.ps1"
       - "projects/Splatviewer_UE/Source/**"
       - "projects/Splatviewer_UE/Config/**"
       - "tools/sapiens_physics_baker/sphysics/**"
@@ -12,6 +13,7 @@ on:
     branches: [main]
     paths:
       - "tools/unreal/physics/**"
+      - "tools/unreal/PrepareRenderer.ps1"
       - "projects/Splatviewer_UE/Source/**"
       - "projects/Splatviewer_UE/Config/**"
       - "tools/sapiens_physics_baker/sphysics/**"
