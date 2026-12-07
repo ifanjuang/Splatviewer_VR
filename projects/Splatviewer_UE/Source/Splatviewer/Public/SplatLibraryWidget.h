@@ -17,6 +17,7 @@ public:
  UFUNCTION() void Previous();
  UFUNCTION() void Next();
  UFUNCTION() void OpenSelected();
+ UFUNCTION() void EnterSelectedFolder();
  UFUNCTION() void Parent();
  UFUNCTION() void Favorites();
  UFUNCTION() void ToggleFavorite();

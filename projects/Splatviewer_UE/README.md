@@ -80,16 +80,13 @@ Enable the native UMG panel with `-LibraryUI -Library="Q:/Assets" -desktop`
 or `-LibraryUI -Library="Q:/Assets" -vr`. The library option sets its first
 directory; without it, use the loaded asset's parent, last saved directory
 or project Saved directory. Existing launch modes remain unchanged without
--LibraryUI. Tab toggles the desktop panel; right stick click toggles VR.
+-LibraryUI. Tab toggles the desktop panel; B toggles VR.
 Same UMG widget, model and import API in both modes. Favorites and last
 directory use a local SaveGame slot; no source files written. Direct child
 folders only; select then open, or navigate parent. A selected folder with
 invalid asset metadata is rejected rather than silently loaded.
 
-VR: left stick Y selects, A opens, B parent, X adds/removes favorite,
-Y toggles favorites, left stick click opens current directory, right stick
-X selects a frame of the currently loaded asset. Neutral required before
-axis actions repeat. Panel placed 1.5m in front of initial head yaw;
+VR controls superseded by the trigger-navigation profile below. Neutral required before axis actions repeat. Panel placed 1.5m in front of initial head yaw;
 locomotion and global grab suspended until menu closes and inputs return
 to neutral. No new hand contact dispatch. Desktop offers mouse buttons
 and typed directory address. Keep legacy input bindings consistent with
@@ -103,3 +100,39 @@ editor and packaged headset validation. Current version displays metadata
 and candidate sidecars, not preview textures. Manual frame selection uses
 synchronous import, not smooth playback. No automatic recentering,
 quality presets, hand-pointer or physics activation here.
+
+
+## Trigger navigation profile (active for -vr)
+
+Either trigger: move the XR rig in inverse XYZ translation, keeping the
+controller's virtual point fixed in the world. Below 15 degrees of angular
+change from trigger-down pose, rig rotation is constant. On crossing the
+threshold, rebase without a rotation jump; subsequent hand rotation drives
+inverse yaw/pitch/roll around that controller point. Rotation stays enabled
+until trigger release. Threshold is editable (1..90 degrees). First
+active trigger owns the gesture; right wins a simultaneous press. Tracking
+loss or menu interrupts it, requiring neutral before another gesture.
+This is camera-rig movement, not an asset or skeleton transform. Full
+pitch/roll may be uncomfortable; validate in Quest before qualification.
+
+Grip: anatomy-only intent (IsAnatomyGripActive); no global grab or
+rig movement. The signal is not yet a physical contact/grab solver.
+Concurrent grip/trigger suppresses navigation and rearms at neutral.
+The skeleton's posed local frames remain unchanged under gravity.
+
+Right stick, menu closed: left/right cycles valid sibling asset folders;
+up/down applies +/- multiplicative scale step (1.1 or reciprocal), clamped
+to 0.01..100 placement scale; native source units remain unchanged.
+Right stick, menu open: left/right selects an entry, up parent,
+down enters selected directory without loading, click opens selected
+asset or navigates a library folder. X favorite, Y favorites,
+left stick click opens current folder. B toggles menu. A reserved for
+play/stop; current synchronous backend reports unavailable, no fake timed
+playback. Stick chooses dominant axis and requires neutral to rearm.
+No simultaneous locomotion/menu/physics interaction.
+
+Legacy global grip navigation can be selected with -LegacyXRControls for
+comparison (do not combine with the new library profile). Desktop stays
+opt-in -LibraryUI. Native automation Splatviewer.XR.TriggerNavigation
+covers inverse XYZ motion, angular dead zone, continuous threshold
+entry, fixed pivot and release. UE build/headset tests remain NOT RUN.

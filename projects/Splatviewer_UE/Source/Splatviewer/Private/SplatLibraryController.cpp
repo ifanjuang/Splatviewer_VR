@@ -9,13 +9,14 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 
 void ASplatLibraryController::SetupInputComponent() {
  Super::SetupInputComponent();
  if (!InputComponent) return;
  InputComponent->BindAction(TEXT("LibraryToggle"),IE_Pressed,this,&ASplatLibraryController::ToggleLibrary).bConsumeInput=false;
  InputComponent->BindAction(TEXT("LibraryOpen"),IE_Pressed,this,&ASplatLibraryController::OpenSelection).bConsumeInput=false;
- InputComponent->BindAction(TEXT("LibraryParent"),IE_Pressed,this,&ASplatLibraryController::ParentFolder).bConsumeInput=false;
+ InputComponent->BindAction(TEXT("ViewerPlayStop"),IE_Pressed,this,&ASplatLibraryController::PlayStop).bConsumeInput=false;
  InputComponent->BindAction(TEXT("LibraryFavorite"),IE_Pressed,this,&ASplatLibraryController::ToggleFavorite).bConsumeInput=false;
  InputComponent->BindAction(TEXT("LibraryFavoritesView"),IE_Pressed,this,&ASplatLibraryController::ToggleFavoritesView).bConsumeInput=false;
  InputComponent->BindAction(TEXT("LibraryOpenCurrent"),IE_Pressed,this,&ASplatLibraryController::OpenCurrent).bConsumeInput=false;
@@ -68,7 +69,7 @@ void ASplatLibraryController::ToggleLibrary() {
   SetIgnoreLookInput(true);
  }
  bLibraryOpen=true;
- bNavigateReady=false; bFrameReady=false; // require neutral after opening
+ bStickReady=false; // require neutral after opening
  Library->RefreshView();
 }
 
@@ -83,7 +84,7 @@ void ASplatLibraryController::CloseLibrary() {
  if (Panel) { Panel->SetWidget(nullptr); Panel=nullptr; }
  if (PanelActor) { PanelActor->Destroy(); PanelActor=nullptr; }
  if (Library) Library->RemoveFromParent();
- bNavigateReady=false; bFrameReady=false;
+ bStickReady=false;
 }
 
 void ASplatLibraryController::OpenSelection() { if (bLibraryOpen && Library) Library->OpenSelected(); }
@@ -91,20 +92,45 @@ void ASplatLibraryController::ParentFolder() { if (bLibraryOpen && Library) Libr
 void ASplatLibraryController::ToggleFavorite() { if (bLibraryOpen && Library) Library->ToggleFavorite(); }
 void ASplatLibraryController::ToggleFavoritesView() { if (bLibraryOpen && Library) Library->Favorites(); }
 void ASplatLibraryController::OpenCurrent() { if (bLibraryOpen && Library) Library->OpenCurrent(); }
-void ASplatLibraryController::NavigateAxis(float V) {
- if (!bLibraryOpen || !Library || !Cast<ASplatXRPawn>(GetPawn())) return;
- if (FMath::Abs(V)<.3f) bNavigateReady=true;
- else if (bNavigateReady && FMath::Abs(V)>.7f) {
-  bNavigateReady=false;
-  if (V>0) Library->Previous(); else Library->Next();
- }
+void ASplatLibraryController::NavigateAxis(float V) { StickX=FMath::IsFinite(V)?V:0.f; }
+void ASplatLibraryController::FrameAxis(float V) { StickY=FMath::IsFinite(V)?V:0.f; }
+
+void ASplatLibraryController::PlayStop() {
+ if (bLibraryOpen) return;
+ // No timed playback on the synchronous import backend.
+ UE_LOG(LogTemp,Display,TEXT("Play/stop requires a qualified asynchronous playback backend"));
 }
-void ASplatLibraryController::FrameAxis(float V) {
- if (!bLibraryOpen || !Library || !Cast<ASplatXRPawn>(GetPawn())) return;
- if (FMath::Abs(V)<.3f) bFrameReady=true;
- else if (bFrameReady && FMath::Abs(V)>.7f) {
-  bFrameReady=false;
-  if (V>0) Library->NextFrame(); else Library->PreviousFrame();
+
+void ASplatLibraryController::PlayerTick(float DeltaTime) {
+ Super::PlayerTick(DeltaTime);
+ auto* XR=Cast<ASplatXRPawn>(GetPawn());
+ if (!XR || !IsLocalController()) return;
+ if (FMath::Max(FMath::Abs(StickX),FMath::Abs(StickY))<.3f) { bStickReady=true; return; }
+ if (!bStickReady || FMath::Max(FMath::Abs(StickX),FMath::Abs(StickY))<.7f) return;
+ const bool bHorizontal=FMath::Abs(StickX)>=FMath::Abs(StickY);
+ if (bLibraryOpen) {
+  if (!Library) return;
+  bStickReady=false;
+  if (bHorizontal) { if (StickX>0) Library->Next(); else Library->Previous(); }
+  else { if (StickY>0) Library->Parent(); else Library->EnterSelectedFolder(); }
+  return;
+ }
+ if (!XR->CanUseSceneShortcuts()) { bStickReady=false; return; }
+ auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr;
+ if (!Mode) return;
+ bStickReady=false;
+ if (bHorizontal) {
+  FString Error;
+  if (!Mode->CycleSiblingAsset(StickX>0?1:-1,Error)) UE_LOG(LogTemp,Warning,TEXT("Asset cycle: %s"),*Error);
+ } else {
+  FTransform Placement; uint64 Id=0;
+  if (!Mode->TryGetPlacement(Placement,Id)) return;
+  const FVector S=Placement.GetScale3D();
+  const double Factor=StickY>0?1.1:1./1.1;
+  if (S.GetMin()*Factor>=.01 && S.GetMax()*Factor<=100.) {
+   Placement.SetScale3D(S*Factor);
+   Mode->ApplyPlacement(Placement);
+  }
  }
 }
 void ASplatLibraryController::EndPlay(const EEndPlayReason::Type Reason) {
