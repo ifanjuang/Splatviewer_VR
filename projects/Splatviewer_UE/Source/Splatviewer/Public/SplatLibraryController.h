@@ -14,6 +14,7 @@ public:
  void ToggleLibrary();
 protected:
  virtual void SetupInputComponent() override;
+ virtual void PlayerTick(float DeltaTime) override;
  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 private:
  void CloseLibrary();
@@ -24,9 +25,11 @@ private:
  void OpenCurrent();
  void NavigateAxis(float V);
  void FrameAxis(float V);
+ void PlayStop();
+ float StickX=0,StickY=0;
+ bool bStickReady=false;
  bool bLibraryOpen=false;
- bool bNavigateReady=false;
- bool bFrameReady=false;
+
  UPROPERTY() TObjectPtr<USplatLibraryWidget> Library;
  UPROPERTY() TObjectPtr<AActor> PanelActor;
  UPROPERTY() TObjectPtr<UWidgetComponent> Panel;
