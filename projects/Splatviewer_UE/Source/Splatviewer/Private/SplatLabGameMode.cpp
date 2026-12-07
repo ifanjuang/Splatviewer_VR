@@ -8,6 +8,7 @@
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "HAL/FileManager.h"
 
 ASplatLabGameMode::ASplatLabGameMode() {
  // Experimental UMG host; opt in until UE5.9 packaged/Quest qualification.
@@ -207,4 +208,28 @@ bool ASplatLabGameMode::SelectAssetFrame(int32 FrameIndex,FString& Error) {
  if (FrameIndex==CurrentFrameIndex && bPlacementAvailable) { Error.Reset(); return true; }
  // Manual frame selection only until an asynchronous resident-frame backend exists.
  return SubmitFolderFrame(CurrentFolderAsset,FrameIndex,Placement,Error);
+}
+
+bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
+ Error.Reset();
+ if (Direction!=1 && Direction!=-1) { Error=TEXT("Invalid direction"); return false; }
+ if (CurrentFolderAsset.Directory.IsEmpty()) { Error=TEXT("Open an asset folder first"); return false; }
+ const FString Parent=FPaths::GetPath(CurrentFolderAsset.Directory);
+ TArray<FString> Names;
+ IFileManager::Get().FindFiles(Names,*FPaths::Combine(Parent,TEXT("*")),false,true);
+ Names.RemoveAll([](const FString& N){return N.StartsWith(TEXT("."));});
+ Names.Sort([](const FString& A,const FString& B){return USplatFolderAssetLibrary::NaturalLess(A,B);});
+ const FString Current=FPaths::GetCleanFilename(CurrentFolderAsset.Directory);
+ const int32 Index=Names.IndexOfByPredicate([&](const FString& N){return N.Equals(Current,ESearchCase::IgnoreCase);});
+ if (Index==INDEX_NONE || Names.Num()<2) { Error=TEXT("No neighboring asset"); return false; }
+ for (int32 Step=1;Step<Names.Num();++Step) {
+  const int32 Next=static_cast<int32>((static_cast<int64>(Index)+Names.Num()+static_cast<int64>(Direction)*Step)%Names.Num());
+  FSplatFolderAsset Candidate; FString CandidateError;
+  if (!USplatFolderAssetLibrary::InspectAsset(FPaths::Combine(Parent,Names[Next]),Candidate,CandidateError)) continue;
+  if (!SubmitFolderFrame(Candidate,0,FTransform::Identity,Error)) return false;
+  CurrentFolderAsset=MoveTemp(Candidate);
+  return true;
+ }
+ Error=TEXT("No other valid asset folder");
+ return false;
 }
