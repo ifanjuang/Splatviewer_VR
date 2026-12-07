@@ -181,8 +181,14 @@ No UObject/actor/world/renderer pointer is captured by the worker.
 
 The library reports CPU preparation versus Submitted; it must not claim
 Ready. Async frame switching now includes experimental paced playback described below. GPU-ready acknowledgement and resident-frame management remain separate gates. No physics binding, selection or shadow proxy in this fast path.
-The separate pinned binding/radix qualification patch cannot yet be combined
-with this patch. Native automation Splatviewer.Streaming.BoundedPreparation
+The pinned async and mapping features can now be prepared together from pristine source, alongside the separate radix bridge:
+
+    & ./tools/unreal/PrepareRenderer.ps1 -Candidate guwinston -LabRoot 'Q:/GS_Lab_Combined' -WithAsyncPreparation -WithBindingMapping -WithDeformationLab -WithRadixBridge
+
+The optional worker output is the actual packed-index to source-row permutation
+from the shared upstream quantizer. Existing async playback does not request
+or retain it yet. Combined patch installation does not activate deformation,
+prove source identity, or qualify GPU execution. Native automation Splatviewer.Streaming.BoundedPreparation
 is conditional on the patched plugin; test it in UE5.9. CPU CI tests the
 patch mechanics and hash guards, not C++ execution. Actual UE5.9 build,
 packaged GPU resource lifetimes, Quest performance and memory remain
