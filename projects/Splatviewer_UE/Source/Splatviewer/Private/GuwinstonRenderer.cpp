@@ -11,6 +11,13 @@
 #if SPLATVIEWER_WITH_GUWINSTON
 #include "GaussianSplatActor.h"
 #include "GaussianSplatAsset.h"
+#if __has_include("GaussianSplatLabGpuCache.h")
+#include "GaussianSplatLabGpuCache.h"
+#define SPLATVIEWER_HAS_GPU_WARM 1
+#endif
+#endif
+#ifndef SPLATVIEWER_HAS_GPU_WARM
+#define SPLATVIEWER_HAS_GPU_WARM 0
 #endif
 
 struct FGuwinstonAsyncState {
@@ -29,7 +36,8 @@ struct FGuwinstonAsyncState {
  int64 CacheBytes=0, Budget=512ll*1024*1024;
  int64 RequestSize=-1;
  FDateTime RequestStamp;
- bool IsPending() const { return Future.IsValid() || CachedReady.IsValid(); }
+ bool bDecodeFailed=false,bWarmAttempted=false;
+ bool IsPending() const { return Future.IsValid() || CachedReady.IsValid() || bDecodeFailed; }
  static int64 PayloadBytes(const FGaussianSplatCompressedData& P) {
   return sizeof(P)+P.PackedPositions.GetAllocatedSize()+P.PackedColors.GetAllocatedSize()+
    P.PackedRotations.GetAllocatedSize()+P.PackedScales.GetAllocatedSize()+
@@ -62,7 +70,7 @@ struct FGuwinstonAsyncState {
   Cache.Add(FEntry{Path,Size,Stamp,Payload,Bytes});
   CacheBytes+=Bytes;
  }
- void Clear() { Cache.Reset(); CacheBytes=0; CachedReady.Reset(); }
+ void Clear() { Cache.Reset(); CacheBytes=0; CachedReady.Reset(); bDecodeFailed=false; bWarmAttempted=false; }
  FSplatLoadRequest Request;
  bool bDiscard=false;
 #endif
@@ -219,7 +227,7 @@ bool FGuwinstonRenderer::CanPrepareAsync() const {
 
 bool FGuwinstonRenderer::CanBeginPrepare() const {
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- return !AsyncState->IsPending() && ReleaseFence.IsFenceComplete();
+ return !AsyncState->IsPending() && ReleaseFence.IsFenceComplete() && WarmFence.IsFenceComplete();
 #else
  return false;
 #endif
@@ -243,13 +251,15 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
  Error.Reset();
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
  if (AsyncState->IsPending()) { Error=TEXT("One CPU preparation already in flight"); return false; }
- if (!ReleaseFence.IsFenceComplete()) { Error=TEXT("Previous render command release pending"); return false; }
+ if (!ReleaseFence.IsFenceComplete() || !WarmFence.IsFenceComplete()) { Error=TEXT("Previous render command release pending"); return false; }
  if (!World.IsValid() || !SupportsFile(Request.AbsolutePath) || FPaths::IsRelative(Request.AbsolutePath) ||
      !FPaths::FileExists(Request.AbsolutePath) || !Request.BindingPhysicsPath.IsEmpty() ||
      !FMath::IsFinite(Request.UniformSourceScale) || Request.UniformSourceScale<=0 ||
      Request.Placement.ContainsNaN()) { Error=TEXT("Invalid render-only preparation request"); return false; }
  AsyncState->Request=Request;
  AsyncState->bDiscard=false;
+ AsyncState->bDecodeFailed=false;
+ AsyncState->bWarmAttempted=false;
  const FString Path=Request.AbsolutePath;
  const int64 Size=IFileManager::Get().FileSize(*Path);
  const FDateTime Stamp=IFileManager::Get().GetTimeStamp(*Path);
@@ -283,13 +293,36 @@ bool FGuwinstonRenderer::CancelLoad() {
  return false;
 }
 
+void FGuwinstonRenderer::WarmPendingGpu() {
+ check(IsInGameThread());
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION) && SPLATVIEWER_HAS_GPU_WARM
+ if (!AsyncState->IsPending() || AsyncState->bDiscard || AsyncState->bWarmAttempted) return;
+ if (AsyncState->Future.IsValid()) {
+  if (!AsyncState->Future.IsReady()) return;
+  AsyncState->CachedReady=AsyncState->Future.Get();
+  AsyncState->Future=TFuture<TSharedPtr<FGaussianSplatCompressedData>>();
+ }
+ AsyncState->bWarmAttempted=true;
+ auto& Packed=AsyncState->CachedReady;
+ const FString& Path=AsyncState->Request.AbsolutePath;
+ if (!Packed || !Packed->IsValid() ||
+     AsyncState->RequestSize!=IFileManager::Get().FileSize(*Path) ||
+     AsyncState->RequestStamp!=IFileManager::Get().GetTimeStamp(*Path)) {
+  Packed.Reset(); AsyncState->bDecodeFailed=true; return;
+ }
+ if (QueueGaussianSplatLabGpuWarm(Packed)) WarmFence.BeginFence();
+#endif
+}
+
 EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FString& Error) {
  check(IsInGameThread());
  Error.Reset();
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
  if (!AsyncState->IsPending()) { Error=TEXT("No preparation pending"); return EPreparedPoll::Failed; }
  if (AsyncState->Future.IsValid() && !AsyncState->Future.IsReady()) return EPreparedPoll::Pending;
+ if (!WarmFence.IsFenceComplete()) return EPreparedPoll::Pending;
  if (!AsyncState->bDiscard && !SubmissionFence.IsFenceComplete()) return EPreparedPoll::Pending;
+ AsyncState->bDecodeFailed=false;
  auto Packed=MoveTemp(AsyncState->CachedReady);
  if (AsyncState->Future.IsValid()) {
   Packed=AsyncState->Future.Get();
@@ -347,6 +380,7 @@ void FGuwinstonRenderer::Shutdown() {
  }
  if (AsyncState) AsyncState->Clear();
 #endif
+ WarmFence.Wait();
  Unload(); ReleaseFence.Wait(); SubmissionFence.Wait();
 }
 
