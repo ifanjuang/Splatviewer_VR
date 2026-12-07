@@ -11,7 +11,8 @@
 
 ASplatLabGameMode::ASplatLabGameMode() {
  // Experimental UMG host; opt in until UE5.9 packaged/Quest qualification.
- if (FParse::Param(FCommandLine::Get(),TEXT("LibraryUI"))) PlayerControllerClass=ASplatLibraryController::StaticClass();
+ if (FParse::Param(FCommandLine::Get(),TEXT("LibraryUI")) ||
+     (FParse::Param(FCommandLine::Get(),TEXT("vr")) && !FParse::Param(FCommandLine::Get(),TEXT("desktop")) && !FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls")))) PlayerControllerClass=ASplatLibraryController::StaticClass();
  DefaultPawnClass=FParse::Param(FCommandLine::Get(),TEXT("vr")) && !FParse::Param(FCommandLine::Get(),TEXT("desktop")) ? ASplatXRPawn::StaticClass() : ADefaultPawn::StaticClass();
 }
 ASplatLabGameMode::~ASplatLabGameMode() = default;
