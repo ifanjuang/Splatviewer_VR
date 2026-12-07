@@ -32,7 +32,10 @@ public:
  UPROPERTY(EditAnywhere, Category="Manipulation") bool bAdaptiveGrabRotation=true;
  UPROPERTY(EditAnywhere, Category="Hands") bool bShowHandProxies=true;
  const FSplatTrackedHand& GetTrackedHand(bool bRight) const { return bRight?RightHand:LeftHand; }
- UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="1",ClampMax="90")) float TriggerRotationThresholdDegrees=15.f;
+ UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="0.5",ClampMax="90")) float TriggerRotationThresholdDegrees=2.f;
+ // Lower cutoff = stronger damping. Adaptive velocity term keeps large gestures responsive.
+ UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="0.5",ClampMax="30")) float TriggerTranslationCutoffHz=6.f;
+ UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="0.5",ClampMax="30")) float TriggerRotationCutoffHz=4.f;
  bool CanUseSceneShortcuts() const {
   return !bLegacyXRControls && !bLocomotionBlocked && !bWaitForNeutral && ActiveTrigger==0 &&
    LeftTrigger<.35f && RightTrigger<.35f && LeftGrip<.35f && RightGrip<.35f;
@@ -42,13 +45,13 @@ public:
    LeftTrigger<.35f && RightTrigger<.35f && (bRight?RightGrip:LeftGrip)>=.55f;
  }
 private:
- FTriggerNavigation TriggerNavigation;
+ FSmoothedTriggerNavigation TriggerNavigation;
  int32 ActiveTrigger=0; // 1 left, 2 right
  bool bLegacyXRControls=false;
  float LeftTrigger=0,RightTrigger=0;
  void SetLeftTrigger(float V) { LeftTrigger=V; }
  void SetRightTrigger(float V) { RightTrigger=V; }
- void UpdateTriggerNavigation();
+ void UpdateTriggerNavigation(float Dt);
  FSplatTrackedHand LeftHand, RightHand;
  FSplatHandCapture HandCapture;
  bool bCaptureOriginValid=false;
