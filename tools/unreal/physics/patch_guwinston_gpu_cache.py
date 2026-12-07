@@ -172,9 +172,9 @@ void FGaussianSplatViewExtension::WarmLabStaticCache(
     E.TotalSplats=Data->SplatCount;
     E.TotalChunks=Data->GetChunkCount();
     E.TotalSHWords=bSH?Data->PackedSHData.Num():0;
-    E.TotalSHCodebookEntries=E.TotalSHWords>0?Data->SHCodebook.Num():0;
+    E.TotalSHCodebookEntries=bSH?Data->SHCodebook.Num():0; // match the upstream merged counts
     E.Bytes=22ull*E.TotalSplats+32ull*E.TotalChunks+4ull*E.TotalSHWords+4ull*E.TotalSHCodebookEntries;
-    if (E.Bytes>Limit) return;
+    if (!E.Bytes || E.Bytes>Limit) return;
     PruneLabStaticCache(Limit-E.Bytes);
     // Eight retained entries maximum including this candidate.
     while (LabStaticLRU.Num()>=8) LabStaticLRU.RemoveAt(0);
@@ -211,6 +211,7 @@ void FGaussianSplatViewExtension::WarmLabStaticCache(
             E.TotalSHCodebookEntries*sizeof(float),TEXT("GS_WarmSHCodebook"),true);
     }
     LabStaticLRU.Add(MoveTemp(E));
+    PruneLabStaticCache(Limit);
 }
 
 bool QueueGaussianSplatLabGpuWarm(const TSharedPtr<FGaussianSplatCompressedData>& Payload)
@@ -218,11 +219,14 @@ bool QueueGaussianSplatLabGpuWarm(const TSharedPtr<FGaussianSplatCompressedData>
     check(IsInGameThread());
     if (!Payload || !Payload->bLabImmutablePreparedPayload ||
         CVarLabStaticCacheMiB.GetValueOnGameThread()<=0) return false;
+    // Capture the singleton on the game thread; never read Instance while it
+    // is being replaced/destroyed on that thread.
+    auto Extension=FGaussianSplatViewExtension::Get();
+    if (!Extension) return false;
     ENQUEUE_RENDER_COMMAND(GaussianSplatLabWarm)(
-        [Payload](FRHICommandListImmediate& RHICmdList)
+        [Payload,Extension](FRHICommandListImmediate& RHICmdList)
         {
-            auto Extension=FGaussianSplatViewExtension::Get();
-            if (Extension) Extension->WarmLabStaticCache(RHICmdList,Payload);
+            Extension->WarmLabStaticCache(RHICmdList,Payload);
         });
     return true;
 }
