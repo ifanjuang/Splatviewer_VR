@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 import patch_guwinston_async as p
+import patch_guwinston_radix as radix
 
 
 def fixture():
@@ -42,6 +43,24 @@ class AsyncPatchTests(unittest.TestCase):
         self.assertIn(b"LabValidateVertexLayout(FileData,LabEnd,LabCount,LabStride)",out[p.LOADER])
         self.assertIn(b"Header.BytesPerVertex=LabStride",out[p.LOADER])
         self.assertIn(b"C != '\\n'",out[p.LOADER])
+
+    def test_combined_mapping_and_disjoint_radix(self):
+        src=fixture()
+        src[p.HEADER]+=b"\tbool BuildCompressedDataFromRuntimeData();\n"
+        src[p.ASSET]=b"bool UGaussianSplatAsset::LoadFromPly(const FString& FilePath)\n{\n}\n"+src[p.ASSET]
+        src[p.ASSET]=src[p.ASSET].replace(b"        *GetPathName(),\n}",b"        *GetPathName(),\n    CompressedSplatData = MoveTemp(NewCompressed);\n    return true;\n}")
+        out=p.transform(src,with_mapping=True)
+        self.assertIn(b"SPLATVIEWER_GUWINSTON_BINDING_MAPPING 1",out[p.HEADER])
+        self.assertIn(b"PackedToSource=nullptr",out[p.HEADER])
+        self.assertIn(b"*PackedToSource=MoveTemp(SortedIndices)",out[p.ASSET])
+        self.assertIn(b"LabCompress(Data,Packed,nullptr,PackedToSource)",out[p.ASSET])
+        self.assertIn(b"bLabKeepSourceMapping?&LabPackedToSource:nullptr",out[p.ASSET])
+        self.assertEqual(out[p.ASSET].count(b"static bool LabCompress("),1)
+        self.assertNotIn(b"SPLATVIEWER_GUWINSTON_BINDING_MAPPING",p.transform(src)[p.HEADER])
+        self.assertFalse(set(map(str,p.PIN)) & set(map(str,radix.PIN)))
+        # A missing combined-mode anchor must abort before writing any file.
+        with self.assertRaises(ValueError):
+            p.transform(fixture(),with_mapping=True)
 
     def test_fail_closed_before_writes(self):
         sources=fixture()

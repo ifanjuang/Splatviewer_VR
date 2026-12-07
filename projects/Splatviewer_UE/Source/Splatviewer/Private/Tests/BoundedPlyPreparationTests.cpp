@@ -33,6 +33,20 @@ bool FBoundedPlyPreparationTest::RunTest(const FString& Parameters) {
  const int32 Size=Values.Num()*sizeof(float);
  auto Valid=Prepare(Header+TEXT("end_header\n"),Size);
  TestTrue(TEXT("Valid bounded 3DGS payload"),Valid.IsValid() && Valid->IsValid() && Valid->SplatCount==1);
+#if defined(SPLATVIEWER_GUWINSTON_BINDING_MAPPING)
+ const FString MappedPath=FPaths::Combine(Dir,TEXT("fixture.ply"));
+ TArray<int32> Mapping={99};
+ auto MappedFuture=Async(EAsyncExecution::Thread,[MappedPath,&Mapping](){
+  return UGaussianSplatAsset::PrepareLabPly(MappedPath,&Mapping);
+ });
+ auto Mapped=MappedFuture.Get();
+ TestTrue(TEXT("Combined worker returns actual source mapping"),Mapped.IsValid() && Mapping.Num()==1 && Mapping[0]==0);
+ auto InvalidFuture=Async(EAsyncExecution::Thread,[Dir,&Mapping](){
+  return UGaussianSplatAsset::PrepareLabPly(FPaths::Combine(Dir,TEXT("missing.ply")),&Mapping);
+ });
+ TestFalse(TEXT("Failed worker does not return a payload"),InvalidFuture.Get().IsValid());
+ TestTrue(TEXT("Failed worker clears stale mapping"),Mapping.IsEmpty());
+#endif
  auto Metadata=Prepare(Header+TEXT("element intrinsic 1\nproperty float value\nend_header\n"),Size);
  // Only vertex bytes are consumed; trailing metadata is not interpreted.
  TestTrue(TEXT("Trailing metadata does not corrupt vertex stride"),Metadata.IsValid() && Metadata->IsValid());
