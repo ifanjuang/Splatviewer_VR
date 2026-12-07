@@ -1,5 +1,5 @@
 #include "SplatXRPawn.h"
-#include "SplatLabGameMode.h"
+#include "SplatLibraryController.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
 #include "Components/SceneComponent.h"
@@ -41,8 +41,8 @@ void ASplatXRPawn::BeginPlay() {
 
 void ASplatXRPawn::SetupPlayerInputComponent(UInputComponent* Input) {
  Super::SetupPlayerInputComponent(Input);
- Input->BindAxis(TEXT("XRLeftGrip"),this,&ASplatXRPawn::SetLeftGrip);
  Input->BindAxis(TEXT("XRRightGrip"),this,&ASplatXRPawn::SetRightGrip);
+ Input->BindAxis(TEXT("XRRightTrigger"),this,&ASplatXRPawn::SetRightTrigger);
  Input->BindAxis(TEXT("XRForward"),this,&ASplatXRPawn::Forward);
  Input->BindAxis(TEXT("XRRight"),this,&ASplatXRPawn::Right);
  Input->BindAxis(TEXT("XRTurn"),this,&ASplatXRPawn::Turn);
@@ -51,46 +51,46 @@ void ASplatXRPawn::SetupPlayerInputComponent(UInputComponent* Input) {
 void ASplatXRPawn::Tick(float Dt) {
  Super::Tick(Dt);
  if (!IsLocallyControlled()) return;
- if (bWaitForNeutral) {
-  Interaction.Reset();
-  const bool bNeutral=FMath::Abs(LeftGrip)<.35f && FMath::Abs(RightGrip)<.35f &&
-   FMath::Abs(ForwardAxis)<StickDeadzone && FMath::Abs(RightAxis)<StickDeadzone &&
-   FMath::Abs(TurnAxis)<StickDeadzone && FMath::Abs(VerticalAxis)<StickDeadzone;
-  if (!bLocomotionBlocked && bNeutral) bWaitForNeutral=false;
-  UpdateTrackedHands(); return;
+ // Only the two shared thumbstick axes are temporarily routed to the menu
+ // with its explicit left-trigger modifier. Grip/trigger navigation is independent.
+ const auto* LibraryController=Cast<ASplatLibraryController>(GetController());
+ const bool bMenuAxes=LibraryController && LibraryController->IsMenuAxisCapture();
+ if (bMenuAxes) { bVerticalNeedsNeutral=true; bTurnNeedsNeutral=true; }
+ else {
+  if (FMath::Abs(VerticalAxis)<StickDeadzone) bVerticalNeedsNeutral=false;
+  if (FMath::Abs(TurnAxis)<StickDeadzone) bTurnNeedsNeutral=false;
  }
- if (UpdateInteraction(Dt) || bLocomotionBlocked) { bSnapReady=false; UpdateTrackedHands(); return; }
+ if (UpdateCameraNavigation(Dt)) { bSnapReady=false; UpdateTrackedHands(); return; }
  Dt=FMath::Clamp(Dt,0.0f,0.05f);
  const FRotator Yaw(0,Camera->GetComponentRotation().Yaw,0);
  const auto Dead=[this](float V){return FMath::Abs(V)>StickDeadzone ? V : 0.0f;};
  const FVector2D Stick(Dead(ForwardAxis),Dead(RightAxis));
- const FVector Delta=Yaw.RotateVector(FVector(Stick.X,Stick.Y,0))*MoveSpeedCm*Dt+FVector(0,0,Dead(VerticalAxis)*VerticalSpeedCm*Dt);
+ const FVector Delta=Yaw.RotateVector(FVector(Stick.X,Stick.Y,0))*MoveSpeedCm*Dt+FVector(0,0,Dead(bVerticalNeedsNeutral?0.f:VerticalAxis)*VerticalSpeedCm*Dt);
  AddActorWorldOffset(Delta);
  // Rotate around the tracked head, not the room origin.
  const FVector Pivot=Camera->GetComponentLocation();
+ const float EffectiveTurn=bTurnNeedsNeutral?0.f:TurnAxis;
  float Angle=0;
  if (bSnapTurn) {
-  if (FMath::Abs(TurnAxis)>0.7f && bSnapReady) { Angle=FMath::Sign(TurnAxis)*SnapAngle; bSnapReady=false; }
-  else if (FMath::Abs(TurnAxis)<0.3f) bSnapReady=true;
- } else Angle=Dead(TurnAxis)*TurnSpeedDegrees*Dt;
+  if (FMath::Abs(EffectiveTurn)>0.7f && bSnapReady) { Angle=FMath::Sign(EffectiveTurn)*SnapAngle; bSnapReady=false; }
+  else if (FMath::Abs(EffectiveTurn)<0.3f) bSnapReady=true;
+ } else Angle=Dead(EffectiveTurn)*TurnSpeedDegrees*Dt;
  AddActorWorldRotation(FRotator(0,Angle,0));
  AddActorWorldOffset(Pivot-Camera->GetComponentLocation());
  UpdateTrackedHands();
 }
 
-bool ASplatXRPawn::UpdateInteraction(float Dt) {
- auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr;
- FTransform Applied,Out; uint64 Id=0;
- if (!Mode || !Mode->TryGetPlacement(Applied,Id)) { Interaction.Reset(); ActiveRequestId=0; return false; }
- if (Id!=ActiveRequestId) { Interaction.Reset(); ActiveRequestId=Id; MarkHandCaptureDiscontinuity(); }
- Interaction.PrecisionGain=GrabPrecisionGain;
- Interaction.bAdaptiveRotation=bAdaptiveGrabRotation;
- if (Interaction.Update(Dt,bLocomotionBlocked,LeftController->IsTracked(),RightController->IsTracked(),
-  LeftGrip,RightGrip,LeftController->GetComponentTransform(),RightController->GetComponentTransform(),Applied,Out)) {
-  if (!Mode->ApplyPlacement(Out)) Interaction.Reset();
-  else MarkHandCaptureDiscontinuity();
+bool ASplatXRPawn::UpdateCameraNavigation(float Dt) {
+ Navigation.bSmoothRotation=bSmoothGrabRotation;
+ const FTransform LocalHand=RightController->GetRelativeTransform()*TrackingOrigin->GetRelativeTransform();
+ const FTransform Applied=GetActorTransform();
+ FTransform Out;
+ if (Navigation.Update(Dt,RightController->IsTracked(),RightGrip,RightTrigger,LocalHand,Applied,Out)
+     && !Out.Equals(Applied,1.e-6)) {
+  if (SetActorTransform(Out,false,nullptr,ETeleportType::TeleportPhysics)) MarkHandCaptureDiscontinuity();
+  else { Navigation.Mode=FXRCameraNavigation::EMode::Suspended; Navigation.Filter.Reset(); }
  }
- return Interaction.IsBlockingNavigation();
+ return Navigation.IsActive();
 }
 
 void ASplatXRPawn::UpdateTrackedHands()
