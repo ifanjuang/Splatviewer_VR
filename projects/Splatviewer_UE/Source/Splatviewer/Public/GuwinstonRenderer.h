@@ -24,6 +24,7 @@ public:
  bool BeginPrepare(const FSplatLoadRequest& Request,FString& Error);
  EPreparedPoll PollPrepared(const FTransform& Placement,FString& Error);
  bool SetPlacement(const FTransform& Placement) override;
+ bool GetActiveCenter(FVector& Center) const;
  void Unload() override;
  FSplatRendererStatus GetStatus() const override;
  void Shutdown() override;
@@ -36,6 +37,7 @@ private:
  TWeakObjectPtr<UObject> RenderOnlyAsset;
  FSplatRendererStatus Status;
  double UnitScale = 1.0;
+ FBox LocalBounds=FBox(ForceInit);
  FRenderCommandFence ReleaseFence;
  FRenderCommandFence SubmissionFence;
  TArray<int32> DiagnosticPackedOwners;

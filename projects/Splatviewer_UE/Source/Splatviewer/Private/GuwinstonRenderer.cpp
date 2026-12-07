@@ -133,6 +133,7 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  SetPlacement(Request.Placement);
  A->SetGaussianSplatAsset(Asset);
  SubmissionFence.BeginFence(); // render-command ordering only, not GPU completion
+ LocalBounds=Asset->GetBounds();
  Status.SplatCount=Asset->SplatCount;
 #if defined(SPLATVIEWER_GUWINSTON_BINDING_MAPPING)
  if (!VerifiedSha.IsEmpty()) {
@@ -172,6 +173,12 @@ bool FGuwinstonRenderer::SetPlacement(const FTransform& Placement) {
  T.SetScale3D(T.GetScale3D()*UnitScale);
  return Actor->SetActorTransform(T);
 }
+bool FGuwinstonRenderer::GetActiveCenter(FVector& Center) const {
+ check(IsInGameThread());
+ if (!Actor.IsValid() || !LocalBounds.IsValid || LocalBounds.Min.ContainsNaN() || LocalBounds.Max.ContainsNaN()) return false;
+ Center=Actor->GetActorTransform().TransformPosition(LocalBounds.GetCenter());
+ return !Center.ContainsNaN();
+}
 void FGuwinstonRenderer::Unload() {
  check(IsInGameThread());
  CancelLoad();
@@ -182,6 +189,7 @@ void FGuwinstonRenderer::Unload() {
 }
 void FGuwinstonRenderer::ReleaseActive() {
  check(IsInGameThread());
+ LocalBounds=FBox(ForceInit);
  DiagnosticPackedOwners.Reset();
  DiagnosticSimilarity=FGaussianBindingSimilarity{};
  if (Actor.IsValid()) { Actor->Destroy(); Actor.Reset(); ReleaseFence.BeginFence(); }
@@ -317,6 +325,7 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
  Actor=A; RenderOnlyAsset=Asset; UnitScale=Request.UniformSourceScale;
  A->SetGaussianSplatAsset(Asset);
  SubmissionFence.BeginFence(); // render-command ordering only, not GPU completion
+ LocalBounds=Asset->GetBounds();
  Status.SplatCount=Asset->SplatCount;
  Status.CpuResidentBytes=FGuwinstonAsyncState::PayloadBytes(*Asset->CompressedSplatData);
  Status.State=ESplatLoadState::Submitted;

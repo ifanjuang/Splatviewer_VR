@@ -39,6 +39,9 @@ public:
 private:
  bool SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 FrameIndex,const FTransform& NewPlacement,bool bNewAsset,FString& Error);
  void CommitFolderFrame(int32 FrameIndex,const FTransform& NewPlacement);
+ void UpdateAutoFace();
+ bool bAutoFace=true;
+ bool bPendingAutoFace=false;
  FSplatSequenceClock Playback;
  double PlaybackRate=10.;
  double DefaultPlaybackRate=10.;

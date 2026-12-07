@@ -4,6 +4,7 @@
 #include "SplatXRPawn.h"
 #include "SplatLibraryController.h"
 #include "GameFramework/DefaultPawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -21,6 +22,7 @@ ASplatLabGameMode::ASplatLabGameMode() {
 ASplatLabGameMode::~ASplatLabGameMode() = default;
 void ASplatLabGameMode::StartPlay() {
  Super::StartPlay();
+ bAutoFace=!FParse::Param(FCommandLine::Get(),TEXT("NoAutoFace")) && !FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls"));
  bAsyncFolderImport=FParse::Param(FCommandLine::Get(),TEXT("AsyncPly"));
  double Rate=10.; int32 MiB=512;
  if (FParse::Value(FCommandLine::Get(),TEXT("PlaybackFPS="),Rate) && FMath::IsFinite(Rate) && Rate>=1. && Rate<=240.) DefaultPlaybackRate=Rate;
@@ -112,13 +114,14 @@ void ASplatLabGameMode::StartPlay() {
   if (!Renderer->BeginLoad(Request)) {
    UE_LOG(LogTemp,Error,TEXT("Splat lab load failed: %s"),*Renderer->GetStatus().Error);
   } else {
-   Placement=Request.Placement; bPlacementAvailable=true;
+   Placement=Request.Placement; bPlacementAvailable=true; bPendingAutoFace=bAutoFace;
    UE_LOG(LogTemp,Display,TEXT("Splat lab import accepted; GPU readiness not verified"));
   }
  }
 }
 void ASplatLabGameMode::EndPlay(const EEndPlayReason::Type Reason) {
  StopPlayback();
+ bPendingAutoFace=false;
  bPlacementAvailable=false;
  PendingFrameIndex=INDEX_NONE; PendingFolder=FSplatFolderAsset{};
  CurrentFrameIndex=INDEX_NONE;
@@ -195,10 +198,10 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  }
  if (!Renderer->BeginLoad(Request)) {
   Error=Renderer->GetStatus().Error;
-  if (!AppearanceActor) { bPlacementAvailable=false; CurrentFrameIndex=INDEX_NONE; }
+  if (!AppearanceActor) { bPlacementAvailable=false; bPendingAutoFace=false; CurrentFrameIndex=INDEX_NONE; }
   return false;
  }
- if (bNewAsset) { CurrentFolderAsset=Folder; PlaybackRate=Folder.FPS>0?Folder.FPS:DefaultPlaybackRate; }
+ if (bNewAsset) { CurrentFolderAsset=Folder; PlaybackRate=Folder.FPS>0?Folder.FPS:DefaultPlaybackRate; bPendingAutoFace=bAutoFace; }
  CommitFolderFrame(FrameIndex,NewPlacement);
  return true;
 }
@@ -218,6 +221,7 @@ void ASplatLabGameMode::CommitFolderFrame(int32 FrameIndex,const FTransform& New
 
 void ASplatLabGameMode::Tick(float DeltaSeconds) {
  Super::Tick(DeltaSeconds);
+ UpdateAutoFace();
  Playback.Advance(DeltaSeconds);
  if (!Renderer) return;
  if (!IsFolderLoadPending()) {
@@ -239,6 +243,7 @@ void ASplatLabGameMode::Tick(float DeltaSeconds) {
   if (bPendingNewAsset) {
    CurrentFolderAsset=MoveTemp(PendingFolder);
    PlaybackRate=CurrentFolderAsset.FPS>0?CurrentFolderAsset.FPS:DefaultPlaybackRate;
+   bPendingAutoFace=bAutoFace;
   }
   CommitFolderFrame(PendingFrameIndex,NextPlacement);
   if (bPendingPlayback) Playback.Submitted();
@@ -326,4 +331,22 @@ bool ASplatLabGameMode::SetPlaybackFPS(double FPS) {
 }
 int64 ASplatLabGameMode::GetPreparedCacheBytes() const {
  return Renderer?Renderer->GetPreparedCacheBytes():0;
+}
+
+void ASplatLabGameMode::UpdateAutoFace() {
+ if (!bPendingAutoFace || IsFolderLoadPending() || !Renderer || !bPlacementAvailable) return;
+ FVector Center;
+ if (!Renderer->GetActiveCenter(Center)) { bPendingAutoFace=false; return; }
+ auto* PC=GetWorld()?GetWorld()->GetFirstPlayerController():nullptr;
+ if (!PC || !PC->IsLocalController() || !PC->GetPawn()) return;
+ if (auto* Library=Cast<ASplatLibraryController>(PC); Library && Library->IsLibraryOpen()) return;
+ if (auto* XR=Cast<ASplatXRPawn>(PC->GetPawn())) {
+  if (XR->FaceAssetCenter(Center)) bPendingAutoFace=false;
+  return;
+ }
+ FVector Eye; FRotator View;
+ PC->GetPlayerViewPoint(Eye,View);
+ const FVector Direction=Center-Eye;
+ if (!Direction.ContainsNaN() && !Direction.IsNearlyZero()) PC->SetControlRotation(Direction.Rotation());
+ bPendingAutoFace=false;
 }

@@ -1,4 +1,5 @@
 #include "SplatXRPawn.h"
+#include "SplatAutoFace.h"
 #include "SplatLabGameMode.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
@@ -200,4 +201,15 @@ void ASplatXRPawn::UpdateTriggerNavigation(float Dt) {
    ActiveTrigger=0; TriggerNavigation.Reset(); bWaitForNeutral=true;
   }
  }
+}
+
+bool ASplatXRPawn::FaceAssetCenter(const FVector& Center) {
+ if (!IsLocallyControlled() || !CanAutoFace() || !Camera) return false;
+ FTransform Out;
+ if (!FSplatAutoFace::Compute(GetActorTransform(),Camera->GetComponentLocation(),Camera->GetForwardVector(),Center,Out))
+  return true; // degenerate horizontal direction: keep existing heading
+ if (!SetActorTransform(Out,false,nullptr,ETeleportType::TeleportPhysics)) return false;
+ TriggerNavigation.Reset(); Interaction.Reset(); ActiveTrigger=0;
+ MarkHandCaptureDiscontinuity();
+ return true;
 }

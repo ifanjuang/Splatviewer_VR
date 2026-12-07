@@ -12,6 +12,7 @@ class SPLATVIEWER_API ASplatLibraryController : public APlayerController {
  GENERATED_BODY()
 public:
  void ToggleLibrary();
+ bool IsLibraryOpen() const { return bLibraryOpen; }
  void ReportFolderLoadResult(const FString& Message);
 protected:
  virtual void SetupInputComponent() override;
