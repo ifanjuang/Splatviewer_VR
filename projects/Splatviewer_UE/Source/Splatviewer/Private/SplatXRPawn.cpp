@@ -65,7 +65,7 @@ void ASplatXRPawn::Tick(float Dt) {
   UpdateTrackedHands(); return;
  }
  if (!bLegacyXRControls) {
-  UpdateTriggerNavigation();
+  UpdateTriggerNavigation(Dt);
   UpdateTrackedHands(); return;
  }
  if (UpdateInteraction(Dt) || bLocomotionBlocked) { bSnapReady=false; UpdateTrackedHands(); return; }
@@ -164,7 +164,7 @@ void ASplatXRPawn::EndPlay(const EEndPlayReason::Type Reason)
  Super::EndPlay(Reason);
 }
 
-void ASplatXRPawn::UpdateTriggerNavigation() {
+void ASplatXRPawn::UpdateTriggerNavigation(float Dt) {
  // Grip is reserved for local anatomy, never for a global transform.
  if (bLocomotionBlocked || LeftGrip>=.55f || RightGrip>=.55f) {
   if (ActiveTrigger!=0 || LeftTrigger>=.55f || RightTrigger>=.55f) bWaitForNeutral=true;
@@ -188,7 +188,14 @@ void ASplatXRPawn::UpdateTriggerNavigation() {
  // coordinates, never feed previously moved world coordinates back.
  const FTransform Local=Hand->GetComponentTransform().GetRelativeTransform(Rig);
  FTransform Out;
- if (TriggerNavigation.Update(Rig,Local,TriggerRotationThresholdDegrees,Out)) {
+ const ETriggerMotionResult Result=TriggerNavigation.Update(Rig,Local,Dt,
+  TriggerRotationThresholdDegrees,TriggerTranslationCutoffHz,TriggerRotationCutoffHz,Out);
+ if (Result==ETriggerMotionResult::Rejected) {
+  ActiveTrigger=0; TriggerNavigation.Reset(); bWaitForNeutral=true;
+  MarkHandCaptureDiscontinuity();
+  return;
+ }
+ if (Result==ETriggerMotionResult::Applied) {
   if (!SetActorTransform(Out,false,nullptr,ETeleportType::TeleportPhysics)) {
    ActiveTrigger=0; TriggerNavigation.Reset(); bWaitForNeutral=true;
   }
