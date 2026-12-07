@@ -22,7 +22,7 @@ ASplatLabGameMode::ASplatLabGameMode() {
 ASplatLabGameMode::~ASplatLabGameMode() = default;
 void ASplatLabGameMode::StartPlay() {
  Super::StartPlay();
- bAutoFace=!FParse::Param(FCommandLine::Get(),TEXT("NoAutoFace"));
+ bAutoFace=!FParse::Param(FCommandLine::Get(),TEXT("NoAutoFace")) && !FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls"));
  bAsyncFolderImport=FParse::Param(FCommandLine::Get(),TEXT("AsyncPly"));
  double Rate=10.; int32 MiB=512;
  if (FParse::Value(FCommandLine::Get(),TEXT("PlaybackFPS="),Rate) && FMath::IsFinite(Rate) && Rate>=1. && Rate<=240.) DefaultPlaybackRate=Rate;
@@ -198,7 +198,7 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  }
  if (!Renderer->BeginLoad(Request)) {
   Error=Renderer->GetStatus().Error;
-  if (!AppearanceActor) { bPlacementAvailable=false; CurrentFrameIndex=INDEX_NONE; }
+  if (!AppearanceActor) { bPlacementAvailable=false; bPendingAutoFace=false; CurrentFrameIndex=INDEX_NONE; }
   return false;
  }
  if (bNewAsset) { CurrentFolderAsset=Folder; PlaybackRate=Folder.FPS>0?Folder.FPS:DefaultPlaybackRate; bPendingAutoFace=bAutoFace; }
