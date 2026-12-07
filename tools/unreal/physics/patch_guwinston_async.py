@@ -3,7 +3,7 @@
 No UObject calls on worker. No new quantizer. Existing synchronous import
 keeps selection/shadow/serialization and diagnostic stats. Bounded fast path
 accepts standard little-endian float32 3DGS vertex-first PLY only.
-Do not apply together with the separate source mapping patch.
+Use --with-binding-mapping to generate both features from pristine sources.
 """
 import argparse
 from pathlib import Path
@@ -113,7 +113,7 @@ static bool LabValidateVertexLayout(const TArray64<uint8>& Bytes, int64& End, in
 }
 """
 
-def transform(sources):
+def transform(sources, *, with_mapping=False):
     h,c,lh,l=(sources[p] for p in (HEADER,ASSET,LOADER_H,LOADER))
     h=replace_once(h,b"#pragma once",b"#pragma once\n#define SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION 1")
     h=replace_once(h,b"\tbool LoadFromPly(const FString& FilePath);",
@@ -154,6 +154,8 @@ TSharedPtr<FGaussianSplatCompressedData> UGaussianSplatAsset::PrepareLabPly(cons
 }
 """
     c=c[:i]+body+c[j:]
+    if with_mapping:
+        h,c=add_mapping(h,c)
     lh=replace_once(lh,b"static bool Load(const FString& FilePath, FGaussianSplatData& OutData);",
         b"static bool Load(const FString& FilePath, FGaussianSplatData& OutData, bool bLabBounded=false);")
     l=replace_once(l,b'#include "HAL/FileManager.h"',b'#include "HAL/FileManager.h"\n#include "Serialization/Archive.h"')
@@ -188,7 +190,33 @@ TSharedPtr<FGaussianSplatCompressedData> UGaussianSplatAsset::PrepareLabPly(cons
     return dict(zip((HEADER,ASSET,LOADER_H,LOADER),(h,c,lh,l)))
 
 
-def apply(plugin):
+def add_mapping(h,c):
+    """Compose the optional mapping in the SAME compression implementation."""
+    h=replace_once(h,b"#define SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION 1",
+        b"#define SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION 1\n#define SPLATVIEWER_GUWINSTON_BINDING_MAPPING 1")
+    h=replace_once(h,b"\tstatic TSharedPtr<FGaussianSplatCompressedData> PrepareLabPly(const FString& FilePath);",
+        b"\tstatic TSharedPtr<FGaussianSplatCompressedData> PrepareLabPly(const FString& FilePath, TArray<int32>* PackedToSource=nullptr);\n"
+        b"\tvoid EnableLabSourceMapping(bool bEnable) { bLabKeepSourceMapping=bEnable; LabPackedToSource.Reset(); }\n"
+        b"\tTArray<int32> TakeLabPackedToSource() { return MoveTemp(LabPackedToSource); }")
+    h=replace_once(h,b"\tbool BuildCompressedDataFromRuntimeData();",
+        b"\tbool bLabKeepSourceMapping=false;\n\tTArray<int32> LabPackedToSource;\n\tbool BuildCompressedDataFromRuntimeData();")
+    c=replace_once(c,b"bool UGaussianSplatAsset::LoadFromPly(const FString& FilePath)\n{",
+        b"bool UGaussianSplatAsset::LoadFromPly(const FString& FilePath)\n{\n    LabPackedToSource.Reset();")
+    c=replace_once(c,b"TSharedPtr<FGaussianSplatCompressedData>& CompressedSplatData, const UObject* Owner)\n{",
+        b"TSharedPtr<FGaussianSplatCompressedData>& CompressedSplatData, const UObject* Owner, TArray<int32>* PackedToSource)\n{\n    if (PackedToSource) PackedToSource->Reset();")
+    c=replace_once(c,b"    CompressedSplatData = MoveTemp(NewCompressed);\n    return true;\n}",
+        b"    if (PackedToSource) *PackedToSource=MoveTemp(SortedIndices);\n    CompressedSplatData = MoveTemp(NewCompressed);\n    return true;\n}")
+    c=replace_once(c,b"    return LabCompress(SplatData, CompressedSplatData, this);",
+        b"    LabPackedToSource.Reset();\n    return LabCompress(SplatData, CompressedSplatData, this,bLabKeepSourceMapping?&LabPackedToSource:nullptr);")
+    c=replace_once(c,b"UGaussianSplatAsset::PrepareLabPly(const FString& FilePath)\n{",
+        b"UGaussianSplatAsset::PrepareLabPly(const FString& FilePath, TArray<int32>* PackedToSource)\n{\n    if (PackedToSource) PackedToSource->Reset();")
+    c=replace_once(c,b"    if (!LabCompress(Data,Packed,nullptr) || !Packed || !Packed->IsValid()) return nullptr;",
+        b"    if (!LabCompress(Data,Packed,nullptr,PackedToSource) || !Packed || !Packed->IsValid()) {\n"
+        b"        if (PackedToSource) PackedToSource->Reset();\n        return nullptr;\n    }")
+    return h,c
+
+
+def apply(plugin, *, with_mapping=False):
     root=Path(plugin)
     sources={}
     for rel,expected in PIN.items():
@@ -196,7 +224,7 @@ def apply(plugin):
         if blob(raw)!=expected:
             raise ValueError("Unexpected upstream blob; refusing patch: "+str(rel))
         sources[rel]=raw.replace(b"\r\n",b"\n")
-    patched=transform(sources)
+    patched=transform(sources, with_mapping=with_mapping)
     for rel,data in patched.items():
         (root/rel).write_bytes(data)
     return {str(p):blob(data) for p,data in patched.items()}
@@ -205,4 +233,6 @@ def apply(plugin):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("plugin")
-    for path,sha in apply(p.parse_args().plugin).items(): print(path,sha)
+    p.add_argument("--with-binding-mapping",action="store_true")
+    args=p.parse_args()
+    for path,sha in apply(args.plugin,with_mapping=args.with_binding_mapping).items(): print(path,sha)
