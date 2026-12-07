@@ -1,7 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
-#include "SpatialInteraction.h"
+#include "SceneCameraClutch.h"
 #include "SplatTrackedHand.h"
 #include "SplatHandCapture.h"
 #include "SplatXRPawn.generated.h"
@@ -20,15 +20,18 @@ public:
  UFUNCTION(BlueprintCallable, Category="Hands") void MarkHandCaptureDiscontinuity();
  virtual void Tick(float DeltaSeconds) override;
  virtual void SetupPlayerInputComponent(UInputComponent* Input) override;
+ UPROPERTY(EditAnywhere, Category="Locomotion") bool bEnableStickLocomotion=false;
  UPROPERTY(EditAnywhere, Category="Locomotion") float MoveSpeedCm=250.0f;
  UPROPERTY(EditAnywhere, Category="Locomotion") float TurnSpeedDegrees=90.0f;
  UPROPERTY(EditAnywhere, Category="Locomotion") float SnapAngle=45.0f;
  UPROPERTY(EditAnywhere, Category="Locomotion") bool bSnapTurn=true;
  UPROPERTY(EditAnywhere, Category="Locomotion") float StickDeadzone=0.2f;
- void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; bWaitForNeutral=true; Interaction.Reset(); }
+ void SetLocomotionBlocked(bool bBlocked);
+ // The solver and all controller-driven anatomical tools must honor this gate.
+ UFUNCTION(BlueprintPure, Category="Anatomy") bool CanInteractWithAnatomy() const { return bAnatomyReady && !bLocomotionBlocked && !bWaitForNeutral; }
+ UFUNCTION(BlueprintPure, Category="Anatomy") float GetAnatomyGrip(bool bRight) const;
+ UFUNCTION(BlueprintPure, Category="Anatomy") float GetAnatomyTrigger(bool bRight) const;
  UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
- UPROPERTY(EditAnywhere, Category="Manipulation", meta=(ClampMin="0.05",ClampMax="1.0")) float GrabPrecisionGain=1.0f;
- UPROPERTY(EditAnywhere, Category="Manipulation") bool bAdaptiveGrabRotation=true;
  UPROPERTY(EditAnywhere, Category="Hands") bool bShowHandProxies=true;
  const FSplatTrackedHand& GetTrackedHand(bool bRight) const { return bRight?RightHand:LeftHand; }
 private:
@@ -38,12 +41,16 @@ private:
  FTransform CaptureOrigin;
  double CaptureStartSeconds=0;
  void UpdateTrackedHands();
- FSpatialInteraction Interaction;
+ FSceneCameraClutch CameraClutch;
+ bool bAnatomyReady=false;
+ void SuspendAnatomy();
+ bool AnatomyInputsNeutral() const;
  uint64 ActiveRequestId=0;
- float LeftGrip=0, RightGrip=0;
+ float LeftGrip=0, RightGrip=0, LeftTrigger=0, RightTrigger=0;
  void SetLeftGrip(float V) { LeftGrip=V; }
  void SetRightGrip(float V) { RightGrip=V; }
- bool UpdateInteraction(float Dt);
+ void SetLeftTrigger(float V) { LeftTrigger=V; }
+ void SetRightTrigger(float V) { RightTrigger=V; }
  bool bSnapReady=true;
  bool bLocomotionBlocked=false;
  bool bWaitForNeutral=false;
