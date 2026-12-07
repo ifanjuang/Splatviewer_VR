@@ -5,6 +5,7 @@
 #include "Misc/FileHelper.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
+#include "HAL/PlatformMemory.h"
 #include "SapiensPhysicsRuntimeAsset.h"
 #include "Async/Async.h"
 #if SPLATVIEWER_WITH_GUWINSTON
@@ -14,7 +15,55 @@
 
 struct FGuwinstonAsyncState {
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- TFuture<TSharedPtr<FGaussianSplatCompressedData>> Future;
+ using FPayload=TSharedPtr<FGaussianSplatCompressedData>;
+ struct FEntry {
+  FString Path;
+  int64 Size=-1;
+  FDateTime Stamp;
+  FPayload Payload;
+  int64 Bytes=0;
+ };
+ TFuture<FPayload> Future;
+ FPayload CachedReady;
+ TArray<FEntry> Cache; // oldest use first
+ int64 CacheBytes=0, Budget=512ll*1024*1024;
+ int64 RequestSize=-1;
+ FDateTime RequestStamp;
+ bool IsPending() const { return Future.IsValid() || CachedReady.IsValid(); }
+ static int64 PayloadBytes(const FGaussianSplatCompressedData& P) {
+  return sizeof(P)+P.PackedPositions.GetAllocatedSize()+P.PackedColors.GetAllocatedSize()+
+   P.PackedRotations.GetAllocatedSize()+P.PackedScales.GetAllocatedSize()+
+   P.PackedNormals.GetAllocatedSize()+P.PackedSHData.GetAllocatedSize()+
+   P.ScaleCodebook.GetAllocatedSize()+P.SHCodebook.GetAllocatedSize()+
+   P.ChunkPositionMins.GetAllocatedSize()+P.ChunkPositionMaxs.GetAllocatedSize();
+ }
+ void Remove(int32 I) { CacheBytes-=Cache[I].Bytes; Cache.RemoveAt(I); }
+ void Trim(int64 Limit) { while (!Cache.IsEmpty() && CacheBytes>Limit) Remove(0); }
+ int64 EffectiveBudget() const {
+  const uint64 Free=FPlatformMemory::GetStats().AvailablePhysical;
+  // Limit discretionary cache only; worker/proxy/driver allocations separate.
+  return FMath::Min(Budget,static_cast<int64>(Free/8));
+ }
+ FPayload Find(const FString& Path,int64 Size,FDateTime Stamp) {
+  for (int32 I=Cache.Num()-1;I>=0;--I) {
+   if (Cache[I].Path!=Path) continue;
+   if (Cache[I].Size!=Size || Cache[I].Stamp!=Stamp) { Remove(I); continue; }
+   FEntry Entry=MoveTemp(Cache[I]); Cache.RemoveAt(I); Cache.Add(MoveTemp(Entry));
+   return Cache.Last().Payload;
+  }
+  return nullptr;
+ }
+ void Remember(const FString& Path,int64 Size,FDateTime Stamp,const FPayload& Payload) {
+  for (int32 I=Cache.Num()-1;I>=0;--I) if (Cache[I].Path==Path) Remove(I);
+  const int64 Bytes=PayloadBytes(*Payload);
+  const int64 Limit=EffectiveBudget();
+  Trim(FMath::Max<int64>(0,Limit-Bytes));
+  if (Bytes>Limit || Bytes<=0) return;
+  while (Cache.Num()>=64) Remove(0);
+  Cache.Add(FEntry{Path,Size,Stamp,Payload,Bytes});
+  CacheBytes+=Bytes;
+ }
+ void Clear() { Cache.Reset(); CacheBytes=0; CachedReady.Reset(); }
  FSplatLoadRequest Request;
  bool bDiscard=false;
 #endif
@@ -27,6 +76,9 @@ FSplatRendererCapabilities FGuwinstonRenderer::GetCapabilities() const {
  FSplatRendererCapabilities C;
 #if SPLATVIEWER_WITH_GUWINSTON
  C.Extensions.Add(TEXT("ply"));
+#if defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ C.bAsyncLoad=true; C.bCancellation=true;
+#endif
 #endif
  return C;
 }
@@ -36,7 +88,7 @@ bool FGuwinstonRenderer::SupportsFile(const FString& Path) const {
 bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  check(IsInGameThread());
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- if (AsyncState->Future.IsValid()) return false; // never start a second import while a worker owns memory
+ if (AsyncState->IsPending()) return false; // never start a second import while a worker owns memory
 #endif
  Unload();
  const uint64 Id = Status.RequestId + 1;
@@ -126,6 +178,13 @@ bool FGuwinstonRenderer::SetPlacement(const FTransform& Placement) {
 void FGuwinstonRenderer::Unload() {
  check(IsInGameThread());
  CancelLoad();
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ AsyncState->Trim(0);
+#endif
+ ReleaseActive();
+}
+void FGuwinstonRenderer::ReleaseActive() {
+ check(IsInGameThread());
  DiagnosticPackedOwners.Reset();
  DiagnosticSimilarity=FGaussianBindingSimilarity{};
  if (Actor.IsValid()) { Actor->Destroy(); Actor.Reset(); ReleaseFence.BeginFence(); }
@@ -153,11 +212,32 @@ bool FGuwinstonRenderer::CanPrepareAsync() const {
 #endif
 }
 
+bool FGuwinstonRenderer::CanBeginPrepare() const {
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ return !AsyncState->IsPending() && ReleaseFence.IsFenceComplete();
+#else
+ return false;
+#endif
+}
+int64 FGuwinstonRenderer::GetPreparedCacheBytes() const {
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ return AsyncState->CacheBytes;
+#else
+ return 0;
+#endif
+}
+void FGuwinstonRenderer::SetPreparedCacheBudget(int64 Bytes) {
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ AsyncState->Budget=FMath::Clamp<int64>(Bytes,0,8ll*1024*1024*1024);
+ AsyncState->Trim(AsyncState->EffectiveBudget());
+#endif
+}
+
 bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& Error) {
  check(IsInGameThread());
  Error.Reset();
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- if (AsyncState->Future.IsValid()) { Error=TEXT("One CPU preparation already in flight"); return false; }
+ if (AsyncState->IsPending()) { Error=TEXT("One CPU preparation already in flight"); return false; }
  if (!ReleaseFence.IsFenceComplete()) { Error=TEXT("Previous render command release pending"); return false; }
  if (!World.IsValid() || !SupportsFile(Request.AbsolutePath) || FPaths::IsRelative(Request.AbsolutePath) ||
      !FPaths::FileExists(Request.AbsolutePath) || !Request.BindingPhysicsPath.IsEmpty() ||
@@ -166,11 +246,18 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
  AsyncState->Request=Request;
  AsyncState->bDiscard=false;
  const FString Path=Request.AbsolutePath;
+ const int64 Size=IFileManager::Get().FileSize(*Path);
+ const FDateTime Stamp=IFileManager::Get().GetTimeStamp(*Path);
+ if (Size<=0 || Size>512ll*1024*1024) { Error=TEXT("PLY file outside bounded input range"); return false; }
+ AsyncState->RequestSize=Size; AsyncState->RequestStamp=Stamp;
+ AsyncState->Trim(AsyncState->EffectiveBudget());
+ AsyncState->CachedReady=AsyncState->Find(Path,Size,Stamp);
+ if (AsyncState->CachedReady) return true;
  // Dedicated worker (upstream uses ParallelFor). No UObject, renderer
  // pointer, actor, world or callback captured across the thread boundary.
- AsyncState->Future=Async(EAsyncExecution::Thread,[Path]() {
-  const int64 Size=IFileManager::Get().FileSize(*Path);
-  const FDateTime Stamp=IFileManager::Get().GetTimeStamp(*Path);
+ AsyncState->Future=Async(EAsyncExecution::Thread,[Path,Size,Stamp]() {
+  if (Size!=IFileManager::Get().FileSize(*Path) || Stamp!=IFileManager::Get().GetTimeStamp(*Path))
+   return TSharedPtr<FGaussianSplatCompressedData>();
   auto Packed=UGaussianSplatAsset::PrepareLabPly(Path);
   if (Size!=IFileManager::Get().FileSize(*Path) || Stamp!=IFileManager::Get().GetTimeStamp(*Path))
    Packed.Reset();
@@ -186,7 +273,7 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
 bool FGuwinstonRenderer::CancelLoad() {
  check(IsInGameThread());
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- if (AsyncState->Future.IsValid()) { AsyncState->bDiscard=true; return true; }
+ if (AsyncState->IsPending()) { AsyncState->bDiscard=true; return true; }
 #endif
  return false;
 }
@@ -195,16 +282,24 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
  check(IsInGameThread());
  Error.Reset();
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- if (!AsyncState->Future.IsValid()) { Error=TEXT("No preparation pending"); return EPreparedPoll::Failed; }
- if (!AsyncState->Future.IsReady()) return EPreparedPoll::Pending;
- auto Packed=AsyncState->Future.Get();
- AsyncState->Future=TFuture<TSharedPtr<FGaussianSplatCompressedData>>();
+ if (!AsyncState->IsPending()) { Error=TEXT("No preparation pending"); return EPreparedPoll::Failed; }
+ if (AsyncState->Future.IsValid() && !AsyncState->Future.IsReady()) return EPreparedPoll::Pending;
+ auto Packed=MoveTemp(AsyncState->CachedReady);
+ if (AsyncState->Future.IsValid()) {
+  Packed=AsyncState->Future.Get();
+  AsyncState->Future=TFuture<TSharedPtr<FGaussianSplatCompressedData>>();
+ }
  if (AsyncState->bDiscard) return EPreparedPoll::Discarded;
  if (!Packed || !Packed->IsValid() || !World.IsValid() || Placement.ContainsNaN()) {
   Error=TEXT("Bounded PLY preparation rejected; previous asset retained");
   return EPreparedPoll::Failed;
  }
  const FSplatLoadRequest& Request=AsyncState->Request;
+ if (AsyncState->RequestSize!=IFileManager::Get().FileSize(*Request.AbsolutePath) ||
+     AsyncState->RequestStamp!=IFileManager::Get().GetTimeStamp(*Request.AbsolutePath)) {
+  Error=TEXT("Source changed before publication"); return EPreparedPoll::Failed;
+ }
+ AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed);
  auto* A=World->SpawnActor<AGaussianSplatActor>();
  if (!A) { Error=TEXT("Actor creation failed"); return EPreparedPoll::Failed; }
  auto* Asset=NewObject<UGaussianSplatAsset>(A,NAME_None,RF_Transient);
@@ -217,13 +312,14 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
  if (!A->SetActorTransform(T)) { Asset->CompressedSplatData.Reset(); A->Destroy(); Error=TEXT("Placement failed"); return EPreparedPoll::Failed; }
  // Commit only after the new CPU payload and actor are valid. No serialized
  // copy, selection shell, collision proxy or shadow proxy in this path.
- Unload();
+ ReleaseActive();
  const uint64 Id=Status.RequestId+1;
  Status=FSplatRendererStatus{};
  Status.RequestId=Id;
  Actor=A; RenderOnlyAsset=Asset; UnitScale=Request.UniformSourceScale;
  A->SetGaussianSplatAsset(Asset);
  Status.SplatCount=Asset->SplatCount;
+ Status.CpuResidentBytes=FGuwinstonAsyncState::PayloadBytes(*Asset->CompressedSplatData);
  Status.State=ESplatLoadState::Submitted;
  Status.Phase=ESplatLoadPhase::Uploading;
  return EPreparedPoll::Submitted;
@@ -241,6 +337,7 @@ void FGuwinstonRenderer::Shutdown() {
   AsyncState->Future.Wait(); // only shutdown drains an uncancellable upstream worker
   AsyncState->Future=TFuture<TSharedPtr<FGaussianSplatCompressedData>>();
  }
+ if (AsyncState) AsyncState->Clear();
 #endif
  Unload(); ReleaseFence.Wait();
 }
