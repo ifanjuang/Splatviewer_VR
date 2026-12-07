@@ -317,3 +317,37 @@ Keep the viewer's streaming policy separate from backend-owned allocations.
 No inference, source data fusion or StableSplat modification in this viewer
 increment. Future work: true GPU completion tickets, stereo activation,
 persistent disk cache, neighbor policy and stable identity through LOD.
+
+
+## Experimental next-frame GPU prewarm
+
+The optional -WithGpuStaticCache patch also exposes a render-thread request
+to upload the next immutable single-object payload before switching actors.
+Use -AsyncPly -GpuPrewarm -GpuCacheMiB=512 (or another positive budget)
+with the patched build. During playback, the CPU future is polled before
+the sequence clock is due. Once complete and source revision verified,
+queue at most one warm command, sharing exactly the upstream static buffer
+uploader. The inactive snapshot is independent of active proxy selection,
+object descriptors, sorting and view history. The render-command fence
+must drain before publication or cancellation completes. A later cache
+hit restores all nine static streams and their counts/offsets together.
+
+A failed/disabled warm request leaves the ordinary async import path.
+There is no GPU fence or stereo presentation acknowledgement yet:
+the command fence orders CPU/render-thread work only. RHI LockBuffer and
+uploads may block the render thread; no bandwidth throttling or measured
+VR frame-time guarantee. This is not a fully qualified double-buffered
+renderer. The CPU cache is still required to retain immutable identity
+for revisits; the pending CPU payload remains alive until publication.
+CI now attempts the transforms on the exact pinned upstream checkout,
+not only synthetic fixtures. Native UE5.9 compilation is deferred.
+
+Design references (concepts only, no code copied):
+- Enndee/Splatviewer_VR: neighbor preload and sequence RAM preparation.
+- DazaiStudio/SplatRenderer-UEPlugin: temporal stream and direct frame access.
+- YuanBaoSMadLab/OpenSplat4D: GPU cluster LOD and compaction.
+- eccyan/GSeurat and dewilkinson/splatpak: physical/logical GPU residency,
+  bandwidth-limited paging. SplatPak is DX12-specific and not an UE plugin.
+- Babylon.js GaussianSplattingStream: keep coarse parent visible until a
+  finer representation is resident. A common stereo exact-cover cut is
+  still required in this project.
