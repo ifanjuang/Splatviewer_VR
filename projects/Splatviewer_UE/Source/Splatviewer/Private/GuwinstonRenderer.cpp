@@ -136,6 +136,7 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  UnitScale=Request.UniformSourceScale;
  SetPlacement(Request.Placement);
  A->SetGaussianSplatAsset(Asset);
+ SubmissionFence.BeginFence(); // render-command ordering only, not GPU completion
  Status.SplatCount=Asset->SplatCount;
 #if defined(SPLATVIEWER_GUWINSTON_BINDING_MAPPING)
  if (!VerifiedSha.IsEmpty()) {
@@ -284,6 +285,7 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
  if (!AsyncState->IsPending()) { Error=TEXT("No preparation pending"); return EPreparedPoll::Failed; }
  if (AsyncState->Future.IsValid() && !AsyncState->Future.IsReady()) return EPreparedPoll::Pending;
+ if (!AsyncState->bDiscard && !SubmissionFence.IsFenceComplete()) return EPreparedPoll::Pending;
  auto Packed=MoveTemp(AsyncState->CachedReady);
  if (AsyncState->Future.IsValid()) {
   Packed=AsyncState->Future.Get();
@@ -339,5 +341,5 @@ void FGuwinstonRenderer::Shutdown() {
  }
  if (AsyncState) AsyncState->Clear();
 #endif
- Unload(); ReleaseFence.Wait();
+ Unload(); ReleaseFence.Wait(); SubmissionFence.Wait();
 }
