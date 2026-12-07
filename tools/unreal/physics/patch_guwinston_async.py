@@ -101,6 +101,14 @@ static bool LabValidateVertexLayout(const TArray64<uint8>& Bytes, int64& End, in
     if (SH!=0 && SH!=9 && SH!=24 && SH!=45) return false;
     for (int32 I=0;I<SH;++I)
         if (!Props.Contains(FString::Printf(TEXT("f_rest_%d"),I))) return false;
+    // Reject invalid floating-point inputs before the upstream quaternion math.
+    const int64 VertexBytes=int64(Count)*Stride;
+    for (int64 I=0;I<VertexBytes;I+=4)
+    {
+        float V;
+        FMemory::Memcpy(&V,Bytes.GetData()+End+I,4);
+        if (!FMath::IsFinite(V) || FMath::Abs(V)>1.e5f) return false;
+    }
     return true;
 }
 """
@@ -124,7 +132,7 @@ def transform(sources):
         b"    TSharedPtr<FGaussianSplatCompressedData>& CompressedSplatData, const UObject* Owner)\n{")
     body=replace_once(body,b"        LogCompressedAttributeStats(this, *NewCompressed, LogScales, SHDataForStats, SortedIndices);",
         b"        if (Owner) LogCompressedAttributeStats(Owner, *NewCompressed, LogScales, SHDataForStats, SortedIndices);")
-    body=replace_once(body,b"        *GetPathName(),",b"        *GetPathNameSafe(Owner),")
+    body=replace_once(body,b"        *GetPathName(),",b'        Owner ? *Owner->GetPathName() : TEXT("<async PLY>"),')
     # Keep synchronous method on its original call path.
     body+=b"""
 bool UGaussianSplatAsset::BuildCompressedDataFromRuntimeData()
@@ -139,7 +147,7 @@ TSharedPtr<FGaussianSplatCompressedData> UGaussianSplatAsset::PrepareLabPly(cons
     // Reject nonfinite or extreme decoded values before quantization.
     for (const TArray<float>* A : {&Data->Positions,&Data->Colors,&Data->Normals,
             &Data->LogScales,&Data->RotationQuats,&Data->SphericalHarmonics})
-        for (float V:*A) if (!FMath::IsFinite(V) || FMath::Abs(V)>1.e12f) return nullptr;
+        for (float V:*A) if (!FMath::IsFinite(V) || FMath::Abs(V)>1.e7f) return nullptr;
     TSharedPtr<FGaussianSplatCompressedData> Packed;
     if (!LabCompress(Data,Packed,nullptr) || !Packed || !Packed->IsValid()) return nullptr;
     return Packed;
