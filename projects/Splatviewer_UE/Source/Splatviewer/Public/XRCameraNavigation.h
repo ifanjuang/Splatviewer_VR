@@ -49,7 +49,9 @@ struct FXRCameraNavigation {
   if (!Filter.Update(LocalHand,Dt,Filtered)) {
    Mode=EMode::Suspended; Filter.Reset(); return false;
   }
-  const FTransform Hand=(Desired==EMode::Rotate && bSmoothRotation)?Filtered:LocalHand;
+  // Keep the real controller position as pivot, even when smoothing rotation.
+  FTransform Hand=LocalHand;
+  if (Desired==EMode::Rotate && bSmoothRotation) Hand.SetRotation(Filtered.GetRotation());
   if (Desired!=Mode) {
    StartRig=AppliedRig; StartHand=Hand; Mode=Desired;
    return false; // no jump at press, mode change or tracking recovery
