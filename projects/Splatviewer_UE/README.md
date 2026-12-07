@@ -53,8 +53,8 @@ or -vr. Existing -Splat and -Appearance remain supported separately.
 USplatFolderAssetLibrary::InspectAsset and ASplatLabGameMode::OpenAssetFolder /
 SelectAssetFrame are the Blueprint-facing shared UI entrypoints. Opens first
 frame; manual frame selection preserves current placement, using synchronous
-import. Submitted is not GPU-ready. No realtime playback, prefetch, UMG
-widget, auto-facing or LOD activation yet. Native automation test:
+import. Submitted is not GPU-ready. No realtime playback, prefetch, auto-facing or LOD activation yet.
+See the experimental common UMG library panel below. Native automation test:
 Splatviewer.Library.FolderAsset (UE Editor required). No UE compile here.
 
 ## Fixed skeleton policy
@@ -65,8 +65,9 @@ All bones are kinematic: no gravity, no contact-driven movement and no
 ragdoll by default. Gravity acts on free soft tissue, clothing and other
 deformable nodes. True rigid attachment nodes stay fixed to the captured
 bone frames; compliant attachments retain their own stiffness/damping.
-Do not freeze all vertices with bone weights. Global viewer grab/rotate/scale
-changes placement of the entire asset, not the local skeletal pose.
+Do not freeze all vertices with bone weights. Camera navigation never changes
+asset placement, skeleton, or local gravity. Explicit asset transforms, if
+added to the UI later, must move the entire asset consistently.
 Reset/restart captures the chosen initial pose explicitly. Playback remains
 separate; interactive animation with moving bone targets is a future opt-in,
 not implicit. Without qualified bone/attachment data, do not invent anchors.
@@ -86,13 +87,15 @@ directory use a local SaveGame slot; no source files written. Direct child
 folders only; select then open, or navigate parent. A selected folder with
 invalid asset metadata is rejected rather than silently loaded.
 
-VR: left stick Y selects, A opens, B parent, X adds/removes favorite,
-Y toggles favorites, left stick click opens current directory, right stick
-X selects a frame of the currently loaded asset. Neutral required before
-axis actions repeat. Panel placed 1.5m in front of initial head yaw;
-locomotion and global grab suspended until menu closes and inputs return
-to neutral. No new hand contact dispatch. Desktop offers mouse buttons
-and typed directory address. Keep legacy input bindings consistent with
+VR: A opens, B parent, X adds/removes favorite, Y toggles favorites,
+left stick click opens current directory. With the menu open, hold left
+trigger to route left stick Y to list selection and right stick X to frame
+selection. Other axes remain available, and right grip/trigger navigation
+always works. Return the two shared axes to neutral before they resume
+locomotion after releasing the modifier. No blanket locomotion block.
+The panel is placed 1.5m in front of initial head yaw and attached to
+the navigation rig (not locked to the head). No new hand contact dispatch.
+Desktop offers mouse buttons and typed directory address. Keep legacy input bindings consistent with
 current XR pawn; migrate to Enhanced Input as a coordinated later change.
 
 Native tests: Splatviewer.Library.FolderAsset and
@@ -103,3 +106,33 @@ editor and packaged headset validation. Current version displays metadata
 and candidate sidecars, not preview textures. Manual frame selection uses
 synchronous import, not smooth playback. No automatic recentering,
 quality presets, hand-pointer or physics activation here.
+
+
+## VR camera navigation
+
+Reference: historical Unity WorldGrabManipulator (right controller).
+Unlike the historical implementation, move the XR pawn/tracking rig instead
+of the Gaussian world transform. Right grip translates XYZ without rotation;
+right trigger rotates XYZ around the right controller's tracked position,
+compensating translation so the grabbed world point stays fixed. Grip wins
+if both are pressed. Stick locomotion is retained, except during an active
+right-hand gesture to avoid double movement; opening the menu does not
+disable it. Left trigger is a deliberate menu-axis modifier, not camera
+rotation. No default inertial continuation after release.
+
+Use tracking-rig-relative hand poses to avoid feedback from moving the rig.
+For start rig rotation R0, translation t0, initial local controller p0,q0
+and current p,q, fixed world pivot P=t0+R0*p0:
+- grip: R=R0, t=P-R*p
+- trigger: R=R0*q0*inverse(q), t=P-R*p
+
+Quaternion rotation filtering is optional (on by default); pivot uses the
+actual tracked position. Tracking loss, discontinuity, gesture changes and
+invalid transforms rebase without jumps. Scene pose, skeleton, gravity,
+and asset scale stay unchanged. Legacy SpatialInteraction remains a
+separate experimental asset-manipulation reference, not the default input.
+
+Native tests: Splatviewer.XR.CameraNavigation.Pivot and
+Splatviewer.XR.CameraNavigation.Transitions. CPU CI does not compile these.
+Qualify all axes, grip/trigger switching, menu open/close during motion,
+tracking recovery, HMD late update and comfort on the Quest headset.
