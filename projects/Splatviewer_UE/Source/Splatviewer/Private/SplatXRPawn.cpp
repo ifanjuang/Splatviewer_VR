@@ -32,6 +32,7 @@ ASplatXRPawn::ASplatXRPawn() {
 }
 void ASplatXRPawn::BeginPlay() {
  Super::BeginPlay();
+ bLegacyXRControls=FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls"));
  AddTickPrerequisiteComponent(LeftController);
  AddTickPrerequisiteComponent(RightController);
  UHeadMountedDisplayFunctionLibrary::SetTrackingOrigin(EHMDTrackingOrigin::Floor);
@@ -41,6 +42,8 @@ void ASplatXRPawn::BeginPlay() {
 
 void ASplatXRPawn::SetupPlayerInputComponent(UInputComponent* Input) {
  Super::SetupPlayerInputComponent(Input);
+ Input->BindAxis(TEXT("XRLeftTrigger"),this,&ASplatXRPawn::SetLeftTrigger);
+ Input->BindAxis(TEXT("XRRightTrigger"),this,&ASplatXRPawn::SetRightTrigger);
  Input->BindAxis(TEXT("XRLeftGrip"),this,&ASplatXRPawn::SetLeftGrip);
  Input->BindAxis(TEXT("XRRightGrip"),this,&ASplatXRPawn::SetRightGrip);
  Input->BindAxis(TEXT("XRForward"),this,&ASplatXRPawn::Forward);
@@ -52,11 +55,17 @@ void ASplatXRPawn::Tick(float Dt) {
  Super::Tick(Dt);
  if (!IsLocallyControlled()) return;
  if (bWaitForNeutral) {
+  TriggerNavigation.Reset(); ActiveTrigger=0;
   Interaction.Reset();
   const bool bNeutral=FMath::Abs(LeftGrip)<.35f && FMath::Abs(RightGrip)<.35f &&
+   LeftTrigger<.35f && RightTrigger<.35f &&
    FMath::Abs(ForwardAxis)<StickDeadzone && FMath::Abs(RightAxis)<StickDeadzone &&
    FMath::Abs(TurnAxis)<StickDeadzone && FMath::Abs(VerticalAxis)<StickDeadzone;
   if (!bLocomotionBlocked && bNeutral) bWaitForNeutral=false;
+  UpdateTrackedHands(); return;
+ }
+ if (!bLegacyXRControls) {
+  UpdateTriggerNavigation();
   UpdateTrackedHands(); return;
  }
  if (UpdateInteraction(Dt) || bLocomotionBlocked) { bSnapReady=false; UpdateTrackedHands(); return; }
@@ -153,4 +162,34 @@ void ASplatXRPawn::EndPlay(const EEndPlayReason::Type Reason)
 {
  StopHandCapture();
  Super::EndPlay(Reason);
+}
+
+void ASplatXRPawn::UpdateTriggerNavigation() {
+ // Grip is reserved for local anatomy, never for a global transform.
+ if (bLocomotionBlocked || LeftGrip>=.55f || RightGrip>=.55f) {
+  if (ActiveTrigger!=0 || LeftTrigger>=.55f || RightTrigger>=.55f) bWaitForNeutral=true;
+  ActiveTrigger=0; TriggerNavigation.Reset(); return;
+ }
+ if (ActiveTrigger==0) {
+  if (RightTrigger>=.55f) ActiveTrigger=2;
+  else if (LeftTrigger>=.55f) ActiveTrigger=1;
+  else return;
+ }
+ const float Value=ActiveTrigger==2?RightTrigger:LeftTrigger;
+ auto* Hand=ActiveTrigger==2?RightController.Get():LeftController.Get();
+ if (Value<.35f || !Hand || !Hand->IsTracked()) {
+  ActiveTrigger=0; TriggerNavigation.Reset();
+  if (LeftTrigger>=.35f || RightTrigger>=.35f) bWaitForNeutral=true;
+  return;
+ }
+ const FTransform Rig=GetActorTransform();
+ // MotionController is under the rig: evaluate current pose in rig local
+ // coordinates, never feed previously moved world coordinates back.
+ const FTransform Local=Hand->GetComponentTransform().GetRelativeTransform(Rig);
+ FTransform Out;
+ if (TriggerNavigation.Update(Rig,Local,TriggerRotationThresholdDegrees,Out)) {
+  if (!SetActorTransform(Out,false,nullptr,ETeleportType::TeleportPhysics)) {
+   ActiveTrigger=0; TriggerNavigation.Reset(); bWaitForNeutral=true;
+  }
+ }
 }
