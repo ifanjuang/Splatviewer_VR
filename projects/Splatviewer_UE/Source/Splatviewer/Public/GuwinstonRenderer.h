@@ -18,6 +18,9 @@ public:
  bool BeginLoad(const FSplatLoadRequest& Request) override;
  bool CancelLoad() override;
  bool CanPrepareAsync() const;
+ bool CanBeginPrepare() const;
+ int64 GetPreparedCacheBytes() const;
+ void SetPreparedCacheBudget(int64 Bytes);
  bool BeginPrepare(const FSplatLoadRequest& Request,FString& Error);
  EPreparedPoll PollPrepared(const FTransform& Placement,FString& Error);
  bool SetPlacement(const FTransform& Placement) override;
@@ -25,6 +28,7 @@ public:
  FSplatRendererStatus GetStatus() const override;
  void Shutdown() override;
 private:
+ void ReleaseActive();
  TWeakObjectPtr<UWorld> World;
  TWeakObjectPtr<AActor> Actor;
  TUniquePtr<FGuwinstonAsyncState> AsyncState;
