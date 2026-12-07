@@ -1,12 +1,16 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Async/Future.h"
+#include "SplatPreviewDecode.h"
 #include "SplatLibraryWidget.generated.h"
 class USplatLibraryModel;
 class UTextBlock;
 class UEditableTextBox;
 class UButton;
 class UVerticalBox;
+class UImage;
+class UTexture2D;
 
 UCLASS()
 class SPLATVIEWER_API USplatLibraryWidget : public UUserWidget {
@@ -32,6 +36,8 @@ public:
  UFUNCTION() void ClosePanel();
 protected:
  virtual TSharedRef<SWidget> RebuildWidget() override;
+ virtual void NativeTick(const FGeometry& Geometry,float DeltaSeconds) override;
+ virtual void BeginDestroy() override;
 private:
  UButton* AddButton(UVerticalBox* Box,const TCHAR* Label);
  void SetStatus(const FString& Message);
@@ -44,5 +50,11 @@ private:
  UPROPERTY() TObjectPtr<UTextBlock> Status;
  UPROPERTY() TObjectPtr<UEditableTextBox> Address;
  UFUNCTION() void NavigateAddress();
+ void SetPreviewPath(const FString& Path);
+ void PumpPreview();
+ FSplatPreviewRevision DesiredPreview,ActivePreview,CompletedPreview;
+ TFuture<FSplatPreviewPixels> PreviewFuture;
+ UPROPERTY(Transient) TObjectPtr<UImage> PreviewImage;
+ UPROPERTY(Transient) TObjectPtr<UTexture2D> PreviewTexture;
  bool bVR=false;
 };
