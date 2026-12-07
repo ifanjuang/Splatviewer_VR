@@ -9,7 +9,7 @@ param(
  [string]$PythonExe='python'
 )
 $ErrorActionPreference='Stop'
-if ($WithAsyncPreparation -and ($Candidate -ne 'guwinston' -or $WithBindingMapping -or $WithRadixBridge)) { throw 'Async render-only preparation requires pristine Guwinston; separate binding/radix lab' }
+if ($WithAsyncPreparation -and $Candidate -ne 'guwinston') { throw 'Async preparation requires pinned Guwinston' }
 if ($WithRadixBridge -and ($Candidate -ne 'guwinston' -or -not $WithDeformationLab)) { throw 'Radix bridge requires Guwinston and -WithDeformationLab' }
 if ($WithBindingMapping -and $Candidate -ne 'guwinston') { throw 'Binding mapping is qualified only for the pinned Guwinston source patch' }
 $source=(Resolve-Path "$PSScriptRoot/../../projects/Splatviewer_UE").Path
@@ -45,10 +45,12 @@ $pluginDest=Join-Path $plugins $descriptor[0].BaseName
 New-Item -ItemType Directory -Path $pluginDest | Out-Null
 Get-ChildItem -LiteralPath $pluginSource -Force | Where-Object { $_.Name -notin @('.git','Binaries','Intermediate','Saved','DerivedDataCache') } | Copy-Item -Destination $pluginDest -Recurse -Force
 if ($WithAsyncPreparation) {
- & $PythonExe "$PSScriptRoot/physics/patch_guwinston_async.py" $pluginDest
+ $asyncArgs=@("$PSScriptRoot/physics/patch_guwinston_async.py",$pluginDest)
+ if ($WithBindingMapping) { $asyncArgs += "--with-binding-mapping" }
+ & $PythonExe @asyncArgs
  if ($LASTEXITCODE -ne 0) { throw 'Pinned async preparation patch failed; discard this lab copy' }
 }
-if ($WithBindingMapping) {
+if ($WithBindingMapping -and -not $WithAsyncPreparation) {
  & $PythonExe "$PSScriptRoot/physics/patch_guwinston_mapping.py" $pluginDest
  if ($LASTEXITCODE -ne 0) { throw 'Pinned binding-mapping patch failed; discard this lab copy' }
 }
