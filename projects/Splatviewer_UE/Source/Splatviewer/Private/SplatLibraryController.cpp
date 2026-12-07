@@ -27,6 +27,7 @@ void ASplatLibraryController::SetupInputComponent() {
 void ASplatLibraryController::ToggleLibrary() {
  if (!IsLocalController()) return;
  if (bLibraryOpen) { CloseLibrary(); return; }
+ if (auto* Mode=GetWorld()->GetAuthGameMode<ASplatLabGameMode>()) Mode->StopPlayback();
  auto* XR=Cast<ASplatXRPawn>(GetPawn());
  if (!Library) {
   Library=CreateWidget<USplatLibraryWidget>(this,USplatLibraryWidget::StaticClass());
@@ -97,8 +98,12 @@ void ASplatLibraryController::FrameAxis(float V) { StickY=FMath::IsFinite(V)?V:0
 
 void ASplatLibraryController::PlayStop() {
  if (bLibraryOpen) return;
- // No timed playback on the synchronous import backend.
- UE_LOG(LogTemp,Display,TEXT("Play/stop requires a qualified asynchronous playback backend"));
+ if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
+  FString Error;
+  if (!Mode->TogglePlayback(Error)) ReportFolderLoadResult(Error);
+  else ReportFolderLoadResult(Mode->IsPlaying()?TEXT("Experimental playback started"):TEXT("Playback stopped"));
+  if (!Error.IsEmpty()) UE_LOG(LogTemp,Warning,TEXT("%s"),*Error);
+ }
 }
 
 void ASplatLibraryController::PlayerTick(float DeltaTime) {
