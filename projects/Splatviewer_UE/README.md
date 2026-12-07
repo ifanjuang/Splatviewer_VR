@@ -243,3 +243,15 @@ Disable automatic facing with -NoAutoFace; legacy XR controls are unchanged.
 This is submitted-payload framing, not a GPU-readiness signal. Native
 Splatviewer.XR.AutoFace regression is added but remains unexecuted until
 the UE build. Actual HMD comfort and timing require headset qualification.
+
+## Library preview
+
+The optional preview.jpg file is displayed for the selected asset in the
+common desktop/VR panel. One bounded CPU worker decodes JPEG, then the
+game thread creates a transient texture. Selection changes discard stale
+results; invalid or missing images remain hidden. Limits: 2 MiB compressed,
+1024 x 1024 maximum decoded dimensions. No preview generation, no PLY
+decoding, no writes into the asset directory. This is a supplied preview,
+not an attestation of the current Gaussian render. Native automation
+Splatviewer.Library.PreviewDecode is added; actual native UI and decoder
+tests remain unexecuted pending compilation.
