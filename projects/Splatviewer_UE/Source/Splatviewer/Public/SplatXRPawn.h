@@ -33,6 +33,10 @@ public:
  UPROPERTY(EditAnywhere, Category="Hands") bool bShowHandProxies=true;
  const FSplatTrackedHand& GetTrackedHand(bool bRight) const { return bRight?RightHand:LeftHand; }
  UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="1",ClampMax="90")) float TriggerRotationThresholdDegrees=15.f;
+ bool CanUseSceneShortcuts() const {
+  return !bLegacyXRControls && !bLocomotionBlocked && !bWaitForNeutral && ActiveTrigger==0 &&
+   LeftTrigger<.35f && RightTrigger<.35f && LeftGrip<.35f && RightGrip<.35f;
+ }
  UFUNCTION(BlueprintPure, Category="Hands") bool IsAnatomyGripActive(bool bRight) const {
   return !bLegacyXRControls && !bLocomotionBlocked && !bWaitForNeutral && ActiveTrigger==0 &&
    LeftTrigger<.35f && RightTrigger<.35f && (bRight?RightGrip:LeftGrip)>=.55f;
