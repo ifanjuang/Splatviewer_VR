@@ -53,10 +53,9 @@ struct FGuwinstonAsyncState {
   }
   return nullptr;
  }
- void Remember(const FString& Path,int64 Size,FDateTime Stamp,const FPayload& Payload) {
+ void Remember(const FString& Path,int64 Size,FDateTime Stamp,const FPayload& Payload,int64 Limit) {
   for (int32 I=Cache.Num()-1;I>=0;--I) if (Cache[I].Path==Path) Remove(I);
   const int64 Bytes=PayloadBytes(*Payload);
-  const int64 Limit=EffectiveBudget();
   Trim(FMath::Max<int64>(0,Limit-Bytes));
   if (Bytes>Limit || Bytes<=0) return;
   while (Cache.Num()>=64) Remove(0);
@@ -76,9 +75,6 @@ FSplatRendererCapabilities FGuwinstonRenderer::GetCapabilities() const {
  FSplatRendererCapabilities C;
 #if SPLATVIEWER_WITH_GUWINSTON
  C.Extensions.Add(TEXT("ply"));
-#if defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
- C.bAsyncLoad=true; C.bCancellation=true;
-#endif
 #endif
  return C;
 }
@@ -301,7 +297,7 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
      AsyncState->RequestStamp!=IFileManager::Get().GetTimeStamp(*Request.AbsolutePath)) {
   Error=TEXT("Source changed before publication"); return EPreparedPoll::Failed;
  }
- AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed);
+ AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,AsyncState->EffectiveBudget());
  auto* A=World->SpawnActor<AGaussianSplatActor>();
  if (!A) { Error=TEXT("Actor creation failed"); return EPreparedPoll::Failed; }
  auto* Asset=NewObject<UGaussianSplatAsset>(A,NAME_None,RF_Transient);
@@ -320,6 +316,7 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
  Status.RequestId=Id;
  Actor=A; RenderOnlyAsset=Asset; UnitScale=Request.UniformSourceScale;
  A->SetGaussianSplatAsset(Asset);
+ SubmissionFence.BeginFence(); // render-command ordering only, not GPU completion
  Status.SplatCount=Asset->SplatCount;
  Status.CpuResidentBytes=FGuwinstonAsyncState::PayloadBytes(*Asset->CompressedSplatData);
  Status.State=ESplatLoadState::Submitted;
@@ -343,3 +340,29 @@ void FGuwinstonRenderer::Shutdown() {
 #endif
  Unload(); ReleaseFence.Wait(); SubmissionFence.Wait();
 }
+
+#if WITH_DEV_AUTOMATION_TESTS && SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+#include "Misc/AutomationTest.h"
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FPreparedPayloadCacheTest,"Splatviewer.Streaming.PreparedPayloadCache",
+ EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
+bool FPreparedPayloadCacheTest::RunTest(const FString& Parameters) {
+ FGuwinstonAsyncState S;
+ auto P=MakeShared<FGaussianSplatCompressedData>();
+ P->PackedPositions.SetNumZeroed(300);
+ const int64 Bytes=FGuwinstonAsyncState::PayloadBytes(*P);
+ const FDateTime Stamp(2026,1,1);
+ S.Remember(TEXT("a"),1,Stamp,P,2*Bytes);
+ S.Remember(TEXT("b"),1,Stamp,P,2*Bytes);
+ TestTrue(TEXT("Hit refreshes LRU"),S.Find(TEXT("a"),1,Stamp).IsValid());
+ S.Remember(TEXT("c"),1,Stamp,P,2*Bytes);
+ TestFalse(TEXT("Evict least recently used"),S.Find(TEXT("b"),1,Stamp).IsValid());
+ TestEqual(TEXT("Two cache entries charged"),S.CacheBytes,2*Bytes);
+ TestFalse(TEXT("Source revision invalidates cache"),S.Find(TEXT("a"),2,Stamp).IsValid());
+ S.Remember(TEXT("oversize"),1,Stamp,P,Bytes-1);
+ TestEqual(TEXT("No over-budget entry"),S.CacheBytes,int64(0));
+ S.Remember(TEXT("c"),1,Stamp,P,Bytes);
+ S.Clear();
+ TestEqual(TEXT("Clear releases cache accounting"),S.CacheBytes,int64(0));
+ return true;
+}
+#endif
