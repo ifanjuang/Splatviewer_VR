@@ -36,6 +36,12 @@ public:
  // Lower cutoff = stronger damping. Adaptive velocity term keeps large gestures responsive.
  UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="0.5",ClampMax="30")) float TriggerTranslationCutoffHz=6.f;
  UPROPERTY(EditAnywhere, Category="Navigation", meta=(ClampMin="0.5",ClampMax="30")) float TriggerRotationCutoffHz=4.f;
+ bool CanAutoFace() const {
+  return CanUseSceneShortcuts() && FMath::Abs(ForwardAxis)<StickDeadzone &&
+   FMath::Abs(RightAxis)<StickDeadzone && FMath::Abs(TurnAxis)<StickDeadzone &&
+   FMath::Abs(VerticalAxis)<StickDeadzone;
+ }
+ bool FaceAssetCenter(const FVector& Center);
  bool CanUseSceneShortcuts() const {
   return !bLegacyXRControls && !bLocomotionBlocked && !bWaitForNeutral && ActiveTrigger==0 &&
    LeftTrigger<.35f && RightTrigger<.35f && LeftGrip<.35f && RightGrip<.35f;
