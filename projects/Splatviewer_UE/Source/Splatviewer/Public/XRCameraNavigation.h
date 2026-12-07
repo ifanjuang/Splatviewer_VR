@@ -45,10 +45,11 @@ struct FXRCameraNavigation {
    Mode=EMode::Suspended; Filter.Reset(); return false;
   }
   if (Desired!=Mode) Filter.Reset();
-  FTransform Hand=LocalHand;
-  if (Desired==EMode::Rotate && bSmoothRotation && !Filter.Update(LocalHand,Dt,Hand)) {
+  FTransform Filtered;
+  if (!Filter.Update(LocalHand,Dt,Filtered)) {
    Mode=EMode::Suspended; Filter.Reset(); return false;
   }
+  const FTransform Hand=(Desired==EMode::Rotate && bSmoothRotation)?Filtered:LocalHand;
   if (Desired!=Mode) {
    StartRig=AppliedRig; StartHand=Hand; Mode=Desired;
    return false; // no jump at press, mode change or tracking recovery
