@@ -255,3 +255,35 @@ decoding, no writes into the asset directory. This is a supplied preview,
 not an attestation of the current Gaussian render. Native automation
 Splatviewer.Library.PreviewDecode is added; actual native UI and decoder
 tests remain unexecuted pending compilation.
+
+
+## Experimental retained static GPU snapshots
+
+The pinned Guwinston ViewExtension merges packed immutable attributes into
+persistent global buffers, then rebuilds all of them on a changed proxy set.
+The optional static cache patch reuses the already-uploaded single-object
+snapshot if the exact same immutable async CPU payload is still alive and
+the higher-order SH setting matches. All nine pooled buffer references,
+counts and zero single-object offsets are restored together. A cache hit
+still follows the renderer's existing static-change path, including sort and
+stochastic-history invalidation. The multiple-object path is unchanged.
+
+Prepare a disposable lab using -WithAsyncPreparation -WithGpuStaticCache.
+Binding mapping and the radix bridge may also be installed from the pinned
+sources. The cache defaults to disabled. Set console variable
+gs.LabStaticCacheMiB to a nonzero budget (0..4096 MiB) for qualification,
+for example 512. The render-thread LRU holds at most eight snapshots and
+charges requested static buffer bytes (22 bytes/splat + 32 bytes/chunk +
+4 bytes/SH word + 4 bytes/SH codebook entry). It drops entries with expired
+weak CPU payload identity and trims to the configured budget. No retention
+of source actors or additional strong CPU payload references.
+
+This is reuse of existing pooled GPU buffers on revisiting cached frames,
+not pre-upload of a future frame, not a physical VRAM residency guarantee,
+and not a GPU completion or presentation signal. Eviction drops cache
+references; active rendering, in-flight graphs, RHI and allocator pools may
+retain resources beyond this budget. The upstream active buffer lifetime,
+global sort and shaders are otherwise unchanged. Do not enable by default
+until native tests measure memory and verify both eyes across repeated
+frame changes, SH changes, cache budget reductions and unload/reload.
+No UE compilation or device measurements have been executed here.

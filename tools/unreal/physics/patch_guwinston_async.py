@@ -116,6 +116,7 @@ static bool LabValidateVertexLayout(const TArray64<uint8>& Bytes, int64& End, in
 def transform(sources, *, with_mapping=False):
     h,c,lh,l=(sources[p] for p in (HEADER,ASSET,LOADER_H,LOADER))
     h=replace_once(h,b"#pragma once",b"#pragma once\n#define SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION 1")
+    h=replace_once(h,b"struct FGaussianSplatCompressedData\n{",b"struct FGaussianSplatCompressedData\n{\n\t// Lab-only immutable worker output; never serialized.\n\tbool bLabImmutablePreparedPayload=false;")
     h=replace_once(h,b"\tbool LoadFromPly(const FString& FilePath);",
         b"\tbool LoadFromPly(const FString& FilePath);\n"
         b"\t// Worker-safe plain CPU payload; no UObject access or GPU submission.\n"
@@ -156,6 +157,7 @@ TSharedPtr<FGaussianSplatCompressedData> UGaussianSplatAsset::PrepareLabPly(cons
     c=c[:i]+body+c[j:]
     if with_mapping:
         h,c=add_mapping(h,c)
+    c=replace_once(c,b"    return Packed;\n}",b"    Packed->bLabImmutablePreparedPayload=true;\n    return Packed;\n}")
     lh=replace_once(lh,b"static bool Load(const FString& FilePath, FGaussianSplatData& OutData);",
         b"static bool Load(const FString& FilePath, FGaussianSplatData& OutData, bool bLabBounded=false);")
     l=replace_once(l,b'#include "HAL/FileManager.h"',b'#include "HAL/FileManager.h"\n#include "Serialization/Archive.h"')
