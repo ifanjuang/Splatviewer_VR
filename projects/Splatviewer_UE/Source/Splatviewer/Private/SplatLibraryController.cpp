@@ -87,7 +87,7 @@ void ASplatLibraryController::CloseLibrary() {
  bStickReady=false;
 }
 
-void ASplatLibraryController::OpenSelection() { if (bLibraryOpen && Library) Library->OpenSelected(); else ToggleLibrary(); }
+void ASplatLibraryController::OpenSelection() { if (bLibraryOpen && Library) Library->OpenSelected(); }
 void ASplatLibraryController::ParentFolder() { if (bLibraryOpen && Library) Library->Parent(); }
 void ASplatLibraryController::ToggleFavorite() { if (bLibraryOpen && Library) Library->ToggleFavorite(); }
 void ASplatLibraryController::ToggleFavoritesView() { if (bLibraryOpen && Library) Library->Favorites(); }
@@ -96,6 +96,7 @@ void ASplatLibraryController::NavigateAxis(float V) { StickX=FMath::IsFinite(V)?
 void ASplatLibraryController::FrameAxis(float V) { StickY=FMath::IsFinite(V)?V:0.f; }
 
 void ASplatLibraryController::PlayStop() {
+ if (bLibraryOpen) return;
  // No timed playback on the synchronous import backend.
  UE_LOG(LogTemp,Display,TEXT("Play/stop requires a qualified asynchronous playback backend"));
 }
