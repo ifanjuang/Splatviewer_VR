@@ -9,7 +9,7 @@ import patch_guwinston_radix as radix
 
 def fixture():
     return {
-        p.HEADER:b"#pragma once\n\tbool LoadFromPly(const FString& FilePath);\n",
+        p.HEADER:b"#pragma once\nstruct FGaussianSplatCompressedData\n{\n};\n\tbool LoadFromPly(const FString& FilePath);\n",
         p.ASSET:b"""bool UGaussianSplatAsset::BuildCompressedDataFromRuntimeData()
 {
         LogCompressedAttributeStats(this, *NewCompressed, LogScales, SHDataForStats, SortedIndices);
@@ -35,6 +35,8 @@ class AsyncPatchTests(unittest.TestCase):
     def test_worker_and_original_compression_path(self):
         out=p.transform(fixture())
         self.assertIn(b"SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION",out[p.HEADER])
+        self.assertIn(b"bool bLabImmutablePreparedPayload=false;",out[p.HEADER])
+        self.assertIn(b"Packed->bLabImmutablePreparedPayload=true;",out[p.ASSET])
         self.assertIn(b"LabCompress(SplatData, CompressedSplatData, this)",out[p.ASSET])
         self.assertIn(b"LabCompress(Data,Packed,nullptr)",out[p.ASSET])
         self.assertIn(b"if (Owner) LogCompressedAttributeStats",out[p.ASSET])
