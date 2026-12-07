@@ -125,6 +125,7 @@ bool FGuwinstonRenderer::SetPlacement(const FTransform& Placement) {
 }
 void FGuwinstonRenderer::Unload() {
  check(IsInGameThread());
+ CancelLoad();
  DiagnosticPackedOwners.Reset();
  DiagnosticSimilarity=FGaussianBindingSimilarity{};
  if (Actor.IsValid()) { Actor->Destroy(); Actor.Reset(); ReleaseFence.BeginFence(); }
