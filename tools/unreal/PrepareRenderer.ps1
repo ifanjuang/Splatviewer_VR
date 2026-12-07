@@ -4,11 +4,13 @@ param(
  [Parameter(Mandatory)][string]$LabRoot,
  [switch]$WithBindingMapping,
  [switch]$WithAsyncPreparation,
+ [switch]$WithGpuStaticCache,
  [switch]$WithDeformationLab,
  [switch]$WithRadixBridge,
  [string]$PythonExe='python'
 )
 $ErrorActionPreference='Stop'
+if ($WithGpuStaticCache -and -not $WithAsyncPreparation) { throw 'GPU static cache requires -WithAsyncPreparation' }
 if ($WithAsyncPreparation -and $Candidate -ne 'guwinston') { throw 'Async preparation requires pinned Guwinston' }
 if ($WithRadixBridge -and ($Candidate -ne 'guwinston' -or -not $WithDeformationLab)) { throw 'Radix bridge requires Guwinston and -WithDeformationLab' }
 if ($WithBindingMapping -and $Candidate -ne 'guwinston') { throw 'Binding mapping is qualified only for the pinned Guwinston source patch' }
@@ -49,6 +51,10 @@ if ($WithAsyncPreparation) {
  if ($WithBindingMapping) { $asyncArgs += "--with-binding-mapping" }
  & $PythonExe @asyncArgs
  if ($LASTEXITCODE -ne 0) { throw 'Pinned async preparation patch failed; discard this lab copy' }
+}
+if ($WithGpuStaticCache) {
+ & $PythonExe "$PSScriptRoot/physics/patch_guwinston_gpu_cache.py" $pluginDest
+ if ($LASTEXITCODE -ne 0) { throw 'Pinned GPU static cache patch failed; discard this lab copy' }
 }
 if ($WithBindingMapping -and -not $WithAsyncPreparation) {
  & $PythonExe "$PSScriptRoot/physics/patch_guwinston_mapping.py" $pluginDest
