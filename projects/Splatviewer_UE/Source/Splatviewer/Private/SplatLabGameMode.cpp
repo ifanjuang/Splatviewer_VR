@@ -212,7 +212,7 @@ void ASplatLabGameMode::CommitFolderFrame(int32 FrameIndex,const FTransform& New
  Placement=NewPlacement;
  bPlacementAvailable=true;
  CurrentFrameIndex=FrameIndex;
- UE_LOG(LogTemp,Display,TEXT("Asset frame submitted %d/%d; GPU readiness not verified"),
+ if (!bPendingPlayback) UE_LOG(LogTemp,Display,TEXT("Asset frame submitted %d/%d; GPU readiness not verified"),
    FrameIndex+1,CurrentFolderAsset.Frames.Num());
 }
 
