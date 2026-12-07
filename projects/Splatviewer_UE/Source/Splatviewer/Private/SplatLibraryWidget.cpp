@@ -75,6 +75,11 @@ TSharedRef<SWidget> USplatLibraryWidget::RebuildWidget() {
   AddButton(Right,TEXT("Add / remove favorite"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::ToggleFavorite);
   AddButton(Right,TEXT("Previous frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::PreviousFrame);
   AddButton(Right,TEXT("Next frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::NextFrame);
+  if (!bVR) {
+   AddButton(Right,TEXT("Play / Stop"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::TogglePlayback);
+   AddButton(Right,TEXT("FPS +"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::IncreaseFPS);
+   AddButton(Right,TEXT("FPS -"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::DecreaseFPS);
+  }
   if (bVR) AddText(Main,16)->SetText(FText::FromString(TEXT("B: close | Right stick left/right: select | up: parent | down: enter folder | click: open | X: favorite | Y: favorites | Left stick click: open current")));
   Status=AddText(Main,16);
   AddButton(Main,TEXT("Cancel preparation"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::CancelPreparation);
@@ -120,6 +125,7 @@ void USplatLibraryWidget::RefreshView() {
   if (Mode->GetCurrentFrameIndex()!=INDEX_NONE)
    Info+=FString::Printf(TEXT("\n\nSubmitted: %s\nFrame %d / %d"),*FPaths::GetCleanFilename(Loaded.Directory),
       Mode->GetCurrentFrameIndex()+1,Loaded.Frames.Num());
+  Info+=FString::Printf(TEXT("\\nTarget FPS: %.2f | CPU cache: %.1f MiB"),Mode->GetPlaybackFPS(),Mode->GetPreparedCacheBytes()/(1024.*1024.));
  }
  Details->SetText(FText::FromString(Info));
 }
@@ -172,4 +178,22 @@ void USplatLibraryWidget::ReportFolderLoadResult(const FString& Message) { SetSt
 void USplatLibraryWidget::CancelPreparation() {
  if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr)
   if (Mode->CancelFolderLoad()) SetStatus(TEXT("Discard requested; draining CPU worker"));
+}
+
+void USplatLibraryWidget::TogglePlayback() {
+ if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
+  FString Error;
+  if (Mode->TogglePlayback(Error)) Error=Mode->IsPlaying()?TEXT("Experimental playback started"):TEXT("Playback stopped");
+  SetStatus(Error); RefreshView();
+ }
+}
+void USplatLibraryWidget::IncreaseFPS() {
+ if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
+  Mode->SetPlaybackFPS(FMath::Min(240.,Mode->GetPlaybackFPS()+1.)); RefreshView();
+ }
+}
+void USplatLibraryWidget::DecreaseFPS() {
+ if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
+  Mode->SetPlaybackFPS(FMath::Max(1.,Mode->GetPlaybackFPS()-1.)); RefreshView();
+ }
 }
