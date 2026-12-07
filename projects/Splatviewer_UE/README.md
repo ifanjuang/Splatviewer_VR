@@ -132,9 +132,7 @@ to 0.01..100 placement scale; native source units remain unchanged.
 Right stick, menu open: left/right selects an entry, up parent,
 down enters selected directory without loading, click opens selected
 asset or navigates a library folder. X favorite, Y favorites,
-left stick click opens current folder. B toggles menu. A reserved for
-play/stop; current synchronous backend reports unavailable, no fake timed
-playback. Stick chooses dominant axis and requires neutral to rearm.
+left stick click opens current folder. B toggles menu. A toggles experimental paced sequence playback on the patched -AsyncPly backend; synchronous backend reports unavailable. Stick chooses dominant axis and requires neutral to rearm.
 No simultaneous locomotion/menu/physics interaction.
 
 Legacy global grip navigation can be selected with -LegacyXRControls for
@@ -182,12 +180,44 @@ A cancelled worker drains without publishing; shutdown joins it.
 No UObject/actor/world/renderer pointer is captured by the worker.
 
 The library reports CPU preparation versus Submitted; it must not claim
-Ready. Async frame switching is manual in this increment. A still requires
-qualified timed playback, GPU-ready acknowledgement and resident-frame
-management. No physics binding, selection or shadow proxy in this fast path.
+Ready. Async frame switching now includes experimental paced playback described below. GPU-ready acknowledgement and resident-frame management remain separate gates. No physics binding, selection or shadow proxy in this fast path.
 The separate pinned binding/radix qualification patch cannot yet be combined
 with this patch. Native automation Splatviewer.Streaming.BoundedPreparation
 is conditional on the patched plugin; test it in UE5.9. CPU CI tests the
 patch mechanics and hash guards, not C++ execution. Actual UE5.9 build,
 packaged GPU resource lifetimes, Quest performance and memory remain
 unmeasured. Keep the existing renderer path for comparison.
+
+
+## Experimental sequence playback and compressed RAM cache
+
+Requires the pinned -WithAsyncPreparation build and -AsyncPly at launch.
+A (Quest) or Space (desktop, menu closed) toggles playback. Opening the
+library pauses playback. Desktop panel also exposes Play/Stop and FPS +/−.
+The target FPS is asset.json fps, or an explicit fallback of 10
+(overridable by -PlaybackFPS=...). It is a target, not a measured rate.
+
+Prepare the next sequential frame on the single CPU worker immediately
+after the prior submission and publish no earlier than the requested
+period. Loop at the end; if preparation is late, hold the previous frame
+instead of accumulating catch-up swaps. Stop discards any pending playback
+request; a running upstream worker must drain before a new request can
+start. No frame interpolation or dropped-frame strategy yet.
+The render-command submission fence is not a GPU upload completion fence.
+
+Compressed payloads are shared by the active transient asset and an
+LRU cache. Count actual allocated array bytes plus the payload struct,
+limit to 64 cached entries and min(configured budget, available physical
+RAM/8). Default configured budget 512 MiB, -PlyCacheMiB=0 disables retained
+cache; up to 8192 MiB. Cache lookup uses exact path, size and modification
+time; immutable input required (not content-hash attestation). Recheck
+revision before publishing. Evict old entries on access/insertion; this
+is NOT a cap on peak process RAM, worker scratch, render-proxy references,
+or VRAM. A cache hit skips PLY decode/compression, not GPU upload.
+Unload drops the retained cache; swap preserves it. GPU residency and
+GPU completion acknowledgement are subsequent work.
+
+Native automation: Splatviewer.Streaming.SequenceClock and
+Splatviewer.Streaming.PreparedPayloadCache (latter requires patched
+backend). CPU CI does not execute these C++ tests. UE build, actual
+playback rate, memory and Quest comfort still NOT RUN.
