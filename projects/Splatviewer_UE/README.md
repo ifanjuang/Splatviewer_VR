@@ -105,14 +105,20 @@ quality presets, hand-pointer or physics activation here.
 ## Trigger navigation profile (active for -vr)
 
 Either trigger: move the XR rig in inverse XYZ translation, keeping the
-controller's virtual point fixed in the world. Below 15 degrees of angular
+controller's virtual point fixed in the world. Below 2 degrees of filtered angular
 change from trigger-down pose, rig rotation is constant. On crossing the
 threshold, rebase without a rotation jump; subsequent hand rotation drives
 inverse yaw/pitch/roll around that controller point. Rotation stays enabled
-until trigger release. Threshold is editable (1..90 degrees). First
+until trigger release. Threshold is editable (0.5..90 degrees). First
 active trigger owns the gesture; right wins a simultaneous press. Tracking
 loss or menu interrupts it, requiring neutral before another gesture.
-This is camera-rig movement, not an asset or skeleton transform. Full
+Controller pose uses the existing adaptive pose filter in rig-local tracking space,
+with exponential time-based response. Translation cutoff 6 Hz, rotation 4 Hz;
+lower cutoff means stronger damping. Fast gestures automatically raise the
+cutoff. The filtered controller remains the common pivot, so damping can
+introduce a small temporary offset from the raw controller pose. No inertial
+coasting after trigger release; tracking discontinuity or frame hitch rejects
+the gesture and requires neutral. This is camera-rig movement, not an asset or skeleton transform. Full
 pitch/roll may be uncomfortable; validate in Quest before qualification.
 
 Grip: anatomy-only intent (IsAnatomyGripActive); no global grab or
@@ -135,4 +141,7 @@ Legacy global grip navigation can be selected with -LegacyXRControls for
 comparison (do not combine with the new library profile). Desktop stays
 opt-in -LibraryUI. Native automation Splatviewer.XR.TriggerNavigation
 covers inverse XYZ motion, angular dead zone, continuous threshold
-entry, fixed pivot and release. UE build/headset tests remain NOT RUN.
+entry, fixed pivot and release. Splatviewer.XR.TriggerDamping adds smooth
+convergence, small-angle threshold, filtered pivot, reset and discontinuity
+checks. Defaults are initial tuning values, not headset measurements.
+UE build/headset tests remain NOT RUN.
