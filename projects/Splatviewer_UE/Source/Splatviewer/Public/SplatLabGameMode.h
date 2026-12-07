@@ -48,6 +48,7 @@ private:
  int64 CacheBudgetBytes=512ll*1024*1024;
  bool bPendingPlayback=false;
  bool bAsyncFolderImport=false;
+ bool bGpuPrewarm=false;
  FSplatFolderAsset PendingFolder;
  int32 PendingFrameIndex=INDEX_NONE;
  bool bPendingNewAsset=false;
