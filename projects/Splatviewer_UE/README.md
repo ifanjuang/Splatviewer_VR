@@ -279,7 +279,7 @@ weak CPU payload identity and trims to the configured budget. No retention
 of source actors or additional strong CPU payload references.
 
 This is reuse of existing pooled GPU buffers on revisiting cached frames,
-not pre-upload of a future frame, not a physical VRAM residency guarantee,
+with optional future-frame pre-upload described below, not a physical VRAM residency guarantee,
 and not a GPU completion or presentation signal. Eviction drops cache
 references; active rendering, in-flight graphs, RHI and allocator pools may
 retain resources beyond this budget. The upstream active buffer lifetime,
@@ -287,3 +287,33 @@ global sort and shaders are otherwise unchanged. Do not enable by default
 until native tests measure memory and verify both eyes across repeated
 frame changes, SH changes, cache budget reductions and unload/reload.
 No UE compilation or device measurements have been executed here.
+
+
+## Experimental next-frame GPU prewarm
+
+Build with -WithAsyncPreparation -WithGpuStaticCache; launch with
+-AsyncPly -GpuPrewarm and set gs.LabStaticCacheMiB to a positive budget.
+Playback polls its single pending CPU preparation before the presentation
+deadline and queues one immutable static snapshot on the render thread.
+The upload helper is extracted from the exact pinned Guwinston source and
+shared with the regular path. It preserves all nine streams, the SH mode,
+counts and single-object offsets. No actor, active buffer, view history or
+sort state is changed by prewarm. If the cache refuses an entry, ordinary
+submission still works. Source changes and cancellation prevent publishing
+the pending frame. A render-command fence orders the warm command before
+publication and prevents unbounded queued warm commands; it is NOT a GPU
+completion fence. This path remains opt-in and uncompiled.
+
+Design references (not imported dependencies):
+- Enndee/Splatviewer_VR: CPU preparation and adaptive neighbor windows.
+- eccyan/GSeurat: prebaked payloads, page indirection and async transfers.
+- DazaiStudio/4dgs-converter: independently accessible compressed frames.
+- YuanBaoSMadLab/OpenSplat4D: hierarchical LOD and GPU culling.
+- https://luma.gl/docs/api-reference/splats/streaming-and-residency :
+  separate byte, row and traversal budgets.
+- https://doi.org/10.1016/j.cag.2026.104598 : virtual memory for GS.
+
+Keep the viewer's streaming policy separate from backend-owned allocations.
+No inference, source data fusion or StableSplat modification in this viewer
+increment. Future work: true GPU completion tickets, stereo activation,
+persistent disk cache, neighbor policy and stable identity through LOD.
