@@ -53,8 +53,7 @@ or -vr. Existing -Splat and -Appearance remain supported separately.
 USplatFolderAssetLibrary::InspectAsset and ASplatLabGameMode::OpenAssetFolder /
 SelectAssetFrame are the Blueprint-facing shared UI entrypoints. Opens first
 frame; manual frame selection preserves current placement, using synchronous
-import. Submitted is not GPU-ready. No realtime playback, prefetch, UMG
-widget, auto-facing or LOD activation yet. Native automation test:
+import. Submitted is not GPU-ready. See later sections for the experimental UMG, playback and auto-facing paths; no LOD activation yet. Native automation test:
 Splatviewer.Library.FolderAsset (UE Editor required). No UE compile here.
 
 ## Fixed skeleton policy
@@ -98,8 +97,7 @@ CI CPU regression is not a native compile or Quest test. Actual panel
 layout, controller action delivery and input isolation require UE5.9
 editor and packaged headset validation. Current version displays metadata
 and candidate sidecars, not preview textures. Manual frame selection uses
-synchronous import, not smooth playback. No automatic recentering,
-quality presets, hand-pointer or physics activation here.
+synchronous import or the explicitly enabled async backend. Auto-facing is described below; quality presets, hand-pointer and physics activation remain unavailable.
 
 
 ## Trigger navigation profile (active for -vr)
@@ -221,3 +219,21 @@ Native automation: Splatviewer.Streaming.SequenceClock and
 Splatviewer.Streaming.PreparedPayloadCache (latter requires patched
 backend). CPU CI does not execute these C++ tests. UE build, actual
 playback rate, memory and Quest comfort still NOT RUN.
+
+
+## Automatic asset facing
+
+On successful direct PLY submission or a new folder asset, orient the view
+once toward the center of the imported Gaussian positions. The local bounds
+come from Guwinston's compressed payload and the actor transform supplies
+the world-space center (including source scale). Do not alter source geometry,
+placement or skeleton pose. In VR rotate only in world yaw about the tracked
+eye position, not the room origin. Wait for menu closure, controller neutral
+and release of navigation/anatomy input. No camera translation of the eye,
+automatic zoom, or newly introduced pitch/roll. Desktop sets the view
+direction toward the center. A degenerate horizontal target keeps the current
+heading. Existing animation frame changes do not request recentering.
+Disable automatic facing with -NoAutoFace; legacy XR controls are unchanged.
+This is submitted-payload framing, not a GPU-readiness signal. Native
+Splatviewer.XR.AutoFace regression is added but remains unexecuted until
+the UE build. Actual HMD comfort and timing require headset qualification.
