@@ -22,6 +22,10 @@ ASplatLabGameMode::~ASplatLabGameMode() = default;
 void ASplatLabGameMode::StartPlay() {
  Super::StartPlay();
  bAsyncFolderImport=FParse::Param(FCommandLine::Get(),TEXT("AsyncPly"));
+ double Rate=10.; int32 MiB=512;
+ if (FParse::Value(FCommandLine::Get(),TEXT("PlaybackFPS="),Rate) && FMath::IsFinite(Rate) && Rate>=1. && Rate<=240.) DefaultPlaybackRate=Rate;
+ PlaybackRate=DefaultPlaybackRate;
+ if (FParse::Value(FCommandLine::Get(),TEXT("PlyCacheMiB="),MiB)) CacheBudgetBytes=static_cast<int64>(FMath::Clamp(MiB,0,8192))*1024*1024;
 
  FString AppearancePath;
  FString SplatPath;
@@ -114,6 +118,7 @@ void ASplatLabGameMode::StartPlay() {
  }
 }
 void ASplatLabGameMode::EndPlay(const EEndPlayReason::Type Reason) {
+ StopPlayback();
  bPlacementAvailable=false;
  PendingFrameIndex=INDEX_NONE; PendingFolder=FSplatFolderAsset{};
  CurrentFrameIndex=INDEX_NONE;
@@ -175,7 +180,7 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy; cancel or wait for completion"); return false; }
  if (!Folder.Frames.IsValidIndex(FrameIndex)) { Error=TEXT("Frame index out of range"); return false; }
  if (!FPaths::FileExists(Folder.Frames[FrameIndex])) { Error=TEXT("Frame file missing"); return false; }
- if (!Renderer) Renderer=MakeUnique<FGuwinstonRenderer>(GetWorld());
+ if (!Renderer) { Renderer=MakeUnique<FGuwinstonRenderer>(GetWorld()); Renderer->SetPreparedCacheBudget(CacheBudgetBytes); }
  FSplatLoadRequest Request;
  Request.AbsolutePath=Folder.Frames[FrameIndex];
  Request.UniformSourceScale=Folder.SourceScale;
@@ -193,7 +198,7 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
   if (!AppearanceActor) { bPlacementAvailable=false; CurrentFrameIndex=INDEX_NONE; }
   return false;
  }
- if (bNewAsset) CurrentFolderAsset=Folder;
+ if (bNewAsset) { CurrentFolderAsset=Folder; PlaybackRate=Folder.FPS>0?Folder.FPS:DefaultPlaybackRate; }
  CommitFolderFrame(FrameIndex,NewPlacement);
  return true;
 }
@@ -207,48 +212,71 @@ void ASplatLabGameMode::CommitFolderFrame(int32 FrameIndex,const FTransform& New
  Placement=NewPlacement;
  bPlacementAvailable=true;
  CurrentFrameIndex=FrameIndex;
- UE_LOG(LogTemp,Display,TEXT("Asset frame submitted %d/%d; GPU readiness not verified"),
+ if (!bPendingPlayback) UE_LOG(LogTemp,Display,TEXT("Asset frame submitted %d/%d; GPU readiness not verified"),
    FrameIndex+1,CurrentFolderAsset.Frames.Num());
 }
 
 void ASplatLabGameMode::Tick(float DeltaSeconds) {
  Super::Tick(DeltaSeconds);
- if (!IsFolderLoadPending() || !Renderer) return;
+ Playback.Advance(DeltaSeconds);
+ if (!Renderer) return;
+ if (!IsFolderLoadPending()) {
+  if (Playback.bPlaying && Renderer->CanBeginPrepare()) {
+   const int32 Next=FSplatSequenceClock::Next(CurrentFrameIndex,CurrentFolderAsset.Frames.Num());
+   FString Error;
+   if (SubmitFolderFrame(CurrentFolderAsset,Next,Placement,false,Error)) bPendingPlayback=true;
+   else { StopPlayback(); UE_LOG(LogTemp,Warning,TEXT("Playback stopped: %s"),*Error); }
+  }
+  return;
+ }
+ // Prepare the next frame immediately, but retain the current frame until due.
+ if (bPendingPlayback && Playback.bPlaying && !Playback.IsDue()) return;
  FString Error;
  const FTransform NextPlacement=bPendingNewAsset?FTransform::Identity:Placement;
  const EPreparedPoll Result=Renderer->PollPrepared(NextPlacement,Error);
  if (Result==EPreparedPoll::Pending) return;
  if (Result==EPreparedPoll::Submitted) {
-  if (bPendingNewAsset) CurrentFolderAsset=MoveTemp(PendingFolder);
+  if (bPendingNewAsset) {
+   CurrentFolderAsset=MoveTemp(PendingFolder);
+   PlaybackRate=CurrentFolderAsset.FPS>0?CurrentFolderAsset.FPS:DefaultPlaybackRate;
+  }
   CommitFolderFrame(PendingFrameIndex,NextPlacement);
+  if (bPendingPlayback) Playback.Submitted();
   Error=TEXT("Frame submitted (GPU readiness unverified)");
  } else if (Result==EPreparedPoll::Discarded) Error=TEXT("Preparation cancelled; previous asset retained");
+ if (bPendingPlayback && Result!=EPreparedPoll::Submitted) Playback.Stop();
+ const bool bWasPlayback=bPendingPlayback;
+ bPendingPlayback=false;
  PendingFolder=FSplatFolderAsset{};
  PendingFrameIndex=INDEX_NONE;
  bPendingNewAsset=false;
- UE_LOG(LogTemp,Display,TEXT("Async folder import: %s"),*Error);
- if (auto* C=Cast<ASplatLibraryController>(GetWorld()->GetFirstPlayerController()))
-  C->ReportFolderLoadResult(Error);
+ if (!bWasPlayback || Result!=EPreparedPoll::Submitted) {
+  UE_LOG(LogTemp,Display,TEXT("Async folder import: %s"),*Error);
+  if (auto* C=Cast<ASplatLibraryController>(GetWorld()->GetFirstPlayerController())) C->ReportFolderLoadResult(Error);
+ }
 }
 
 bool ASplatLabGameMode::CancelFolderLoad() {
+ Playback.Stop();
  return IsFolderLoadPending() && Renderer && Renderer->CancelLoad();
 }
 
 bool ASplatLabGameMode::OpenAssetFolder(const FString& Directory,FString& Error) {
  FSplatFolderAsset Candidate;
  if (!USplatFolderAssetLibrary::InspectAsset(Directory,Candidate,Error)) return false;
+ StopPlayback();
  return SubmitFolderFrame(Candidate,0,FTransform::Identity,true,Error);
 }
 
 bool ASplatLabGameMode::SelectAssetFrame(int32 FrameIndex,FString& Error) {
+ StopPlayback();
  if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (FrameIndex==CurrentFrameIndex && bPlacementAvailable) { Error.Reset(); return true; }
- // Manual frame selection only until an asynchronous resident-frame backend exists.
  return SubmitFolderFrame(CurrentFolderAsset,FrameIndex,Placement,false,Error);
 }
 
 bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
+ StopPlayback();
  Error.Reset();
  if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (Direction!=1 && Direction!=-1) { Error=TEXT("Invalid direction"); return false; }
@@ -269,4 +297,33 @@ bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
  }
  Error=TEXT("No other valid asset folder");
  return false;
+}
+
+bool ASplatLabGameMode::TogglePlayback(FString& Error) {
+ Error.Reset();
+ if (Playback.bPlaying) { StopPlayback(); return true; }
+ if (!bAsyncFolderImport || !Renderer || !Renderer->CanPrepareAsync()) {
+  Error=TEXT("Playback requires the patched -AsyncPly backend"); return false;
+ }
+ if (IsFolderLoadPending() || CurrentFrameIndex==INDEX_NONE || !bPlacementAvailable) {
+  Error=TEXT("Wait for the current preparation to finish"); return false;
+ }
+ if (!Playback.Start(PlaybackRate,CurrentFolderAsset.Frames.Num())) {
+  Error=TEXT("Select a sequence with at least two frames"); return false;
+ }
+ UE_LOG(LogTemp,Display,TEXT("Experimental sequence playback target %.2f FPS; actual GPU presentation not measured"),PlaybackRate);
+ return true;
+}
+void ASplatLabGameMode::StopPlayback() {
+ Playback.Stop();
+ if (bPendingPlayback && Renderer) Renderer->CancelLoad();
+}
+bool ASplatLabGameMode::SetPlaybackFPS(double FPS) {
+ if (!FMath::IsFinite(FPS) || FPS<1. || FPS>240.) return false;
+ PlaybackRate=FPS;
+ if (Playback.bPlaying) { Playback.FPS=FPS; Playback.Submitted(); }
+ return true;
+}
+int64 ASplatLabGameMode::GetPreparedCacheBytes() const {
+ return Renderer?Renderer->GetPreparedCacheBytes():0;
 }
