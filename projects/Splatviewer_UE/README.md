@@ -72,3 +72,34 @@ separate; interactive animation with moving bone targets is a future opt-in,
 not implicit. Without qualified bone/attachment data, do not invent anchors.
 The fixed_skeleton.py CPU reference supplies frozen attachment targets;
 the gravity regression uses XPBD. Not yet connected to a live UE rig or solver.
+
+
+## Experimental common Desktop / VR library panel
+
+Enable the native UMG panel with `-LibraryUI -Library="Q:/Assets" -desktop`
+or `-LibraryUI -Library="Q:/Assets" -vr`. The library option sets its first
+directory; without it, use the loaded asset's parent, last saved directory
+or project Saved directory. Existing launch modes remain unchanged without
+-LibraryUI. Tab toggles the desktop panel; right stick click toggles VR.
+Same UMG widget, model and import API in both modes. Favorites and last
+directory use a local SaveGame slot; no source files written. Direct child
+folders only; select then open, or navigate parent. A selected folder with
+invalid asset metadata is rejected rather than silently loaded.
+
+VR: left stick Y selects, A opens, B parent, X adds/removes favorite,
+Y toggles favorites, left stick click opens current directory, right stick
+X selects a frame of the currently loaded asset. Neutral required before
+axis actions repeat. Panel placed 1.5m in front of initial head yaw;
+locomotion and global grab suspended until menu closes and inputs return
+to neutral. No new hand contact dispatch. Desktop offers mouse buttons
+and typed directory address. Keep legacy input bindings consistent with
+current XR pawn; migrate to Enhanced Input as a coordinated later change.
+
+Native tests: Splatviewer.Library.FolderAsset and
+Splatviewer.Library.NavigationAndFavorites (no real user save changes).
+CI CPU regression is not a native compile or Quest test. Actual panel
+layout, controller action delivery and input isolation require UE5.9
+editor and packaged headset validation. Current version displays metadata
+and candidate sidecars, not preview textures. Manual frame selection uses
+synchronous import, not smooth playback. No automatic recentering,
+quality presets, hand-pointer or physics activation here.

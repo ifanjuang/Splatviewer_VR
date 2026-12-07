@@ -4,12 +4,16 @@ on:
   pull_request:
     paths:
       - "tools/unreal/physics/**"
+      - "projects/Splatviewer_UE/Source/**"
+      - "projects/Splatviewer_UE/Config/**"
       - "tools/sapiens_physics_baker/sphysics/**"
       - ".github/workflows/gs-physics-cpu.yml"
   push:
     branches: [main]
     paths:
       - "tools/unreal/physics/**"
+      - "projects/Splatviewer_UE/Source/**"
+      - "projects/Splatviewer_UE/Config/**"
       - "tools/sapiens_physics_baker/sphysics/**"
       - ".github/workflows/gs-physics-cpu.yml"
 
