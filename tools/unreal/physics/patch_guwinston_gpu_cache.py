@@ -127,6 +127,7 @@ void FGaussianSplatViewExtension::RememberLabStaticCache(
     const uint64 Bytes=22ull*CachedTotalSplats+32ull*CachedTotalChunks+
         4ull*CachedTotalSHWords+4ull*CachedTotalSHCodebookEntries;
     if (!Bytes || Bytes>Limit || !IsStaticCacheValid(Proxies)) return;
+    LabStaticLRU.RemoveAll([&](const FLabStaticSnapshot& E){return E.Payload.Pin()==Data && E.bSH==bSH;});
     FLabStaticSnapshot E;
     E.Payload=Data;
     E.bSH=bSH;
