@@ -75,7 +75,7 @@ TSharedRef<SWidget> USplatLibraryWidget::RebuildWidget() {
   AddButton(Right,TEXT("Add / remove favorite"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::ToggleFavorite);
   AddButton(Right,TEXT("Previous frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::PreviousFrame);
   AddButton(Right,TEXT("Next frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::NextFrame);
-  if (bVR) AddText(Main,16)->SetText(FText::FromString(TEXT("Right stick click: close | Left stick: select | A: open | B: parent | X: favorite | Y: favorites | Left stick click: open current | Right stick X: frame")));
+  if (bVR) AddText(Main,16)->SetText(FText::FromString(TEXT("Right grip: move | Right trigger: rotate | Right stick click: close | Hold left trigger + left stick: select / right stick X: frame | A: open | B: parent | X: favorite | Y: favorites | Left stick click: open current")));
   Status=AddText(Main,16);
   AddButton(Main,TEXT("Close"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::ClosePanel);
  }

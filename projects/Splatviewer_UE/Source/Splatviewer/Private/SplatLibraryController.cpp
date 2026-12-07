@@ -3,6 +3,7 @@
 #include "SplatXRPawn.h"
 #include "SplatLabGameMode.h"
 #include "Components/InputComponent.h"
+#include "InputCoreTypes.h"
 #include "Components/WidgetComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
@@ -19,6 +20,7 @@ void ASplatLibraryController::SetupInputComponent() {
  InputComponent->BindAction(TEXT("LibraryFavorite"),IE_Pressed,this,&ASplatLibraryController::ToggleFavorite).bConsumeInput=false;
  InputComponent->BindAction(TEXT("LibraryFavoritesView"),IE_Pressed,this,&ASplatLibraryController::ToggleFavoritesView).bConsumeInput=false;
  InputComponent->BindAction(TEXT("LibraryOpenCurrent"),IE_Pressed,this,&ASplatLibraryController::OpenCurrent).bConsumeInput=false;
+ InputComponent->BindAxis(TEXT("LibraryModifier")).bConsumeInput=false;
  InputComponent->BindAxis(TEXT("LibraryNavigate"),this,&ASplatLibraryController::NavigateAxis).bConsumeInput=false;
  InputComponent->BindAxis(TEXT("LibraryFrame"),this,&ASplatLibraryController::FrameAxis).bConsumeInput=false;
 }
@@ -59,7 +61,8 @@ void ASplatLibraryController::ToggleLibrary() {
   Panel->SetWidget(Library);
   PanelActor->SetActorLocationAndRotation(Pos,FRotator(0,View.Yaw+180.,0));
   PanelActor->SetActorScale3D(FVector(.11));
-  XR->SetLocomotionBlocked(true);
+  // Follow the navigation rig, without locking the tracked head pose.
+  PanelActor->AttachToActor(XR,FAttachmentTransformRules::KeepWorldTransform);
  } else {
   Library->AddToViewport(20);
   bShowMouseCursor=true;
@@ -75,8 +78,7 @@ void ASplatLibraryController::ToggleLibrary() {
 void ASplatLibraryController::CloseLibrary() {
  if (!bLibraryOpen) return;
  bLibraryOpen=false;
- if (auto* XR=Cast<ASplatXRPawn>(GetPawn())) XR->SetLocomotionBlocked(false);
- else {
+ if (!Cast<ASplatXRPawn>(GetPawn())) {
   SetIgnoreMoveInput(false); SetIgnoreLookInput(false);
   bShowMouseCursor=false; SetInputMode(FInputModeGameOnly());
  }
@@ -91,8 +93,11 @@ void ASplatLibraryController::ParentFolder() { if (bLibraryOpen && Library) Libr
 void ASplatLibraryController::ToggleFavorite() { if (bLibraryOpen && Library) Library->ToggleFavorite(); }
 void ASplatLibraryController::ToggleFavoritesView() { if (bLibraryOpen && Library) Library->Favorites(); }
 void ASplatLibraryController::OpenCurrent() { if (bLibraryOpen && Library) Library->OpenCurrent(); }
+bool ASplatLibraryController::IsMenuAxisCapture() const {
+ return bLibraryOpen && GetInputAnalogKeyState(FKey(FName(TEXT("OculusTouch_Left_Trigger_Axis"))))>.55f;
+}
 void ASplatLibraryController::NavigateAxis(float V) {
- if (!bLibraryOpen || !Library || !Cast<ASplatXRPawn>(GetPawn())) return;
+ if (!IsMenuAxisCapture() || !Library || !Cast<ASplatXRPawn>(GetPawn())) { bNavigateReady=false; return; }
  if (FMath::Abs(V)<.3f) bNavigateReady=true;
  else if (bNavigateReady && FMath::Abs(V)>.7f) {
   bNavigateReady=false;
@@ -100,7 +105,7 @@ void ASplatLibraryController::NavigateAxis(float V) {
  }
 }
 void ASplatLibraryController::FrameAxis(float V) {
- if (!bLibraryOpen || !Library || !Cast<ASplatXRPawn>(GetPawn())) return;
+ if (!IsMenuAxisCapture() || !Library || !Cast<ASplatXRPawn>(GetPawn())) { bFrameReady=false; return; }
  if (FMath::Abs(V)<.3f) bFrameReady=true;
  else if (bFrameReady && FMath::Abs(V)>.7f) {
   bFrameReady=false;

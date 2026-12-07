@@ -12,6 +12,7 @@ class SPLATVIEWER_API ASplatLibraryController : public APlayerController {
  GENERATED_BODY()
 public:
  void ToggleLibrary();
+ bool IsMenuAxisCapture() const;
 protected:
  virtual void SetupInputComponent() override;
  virtual void EndPlay(const EEndPlayReason::Type Reason) override;
