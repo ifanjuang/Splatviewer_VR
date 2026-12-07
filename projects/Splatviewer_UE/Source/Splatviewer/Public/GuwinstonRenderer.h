@@ -4,6 +4,9 @@
 #include "GaussianSurfaceBindings.h"
 class UWorld;
 class AActor;
+class UGaussianSplatAsset;
+struct FGuwinstonAsyncState;
+enum class EPreparedPoll : uint8 { Pending, Discarded, Failed, Submitted };
 // Qualification adapter; synchronous upstream import, no cancellation.
 class FGuwinstonRenderer final : public ISplatRenderer {
 public:
@@ -13,7 +16,10 @@ public:
  FSplatRendererCapabilities GetCapabilities() const override;
  bool SupportsFile(const FString& AbsolutePath) const override;
  bool BeginLoad(const FSplatLoadRequest& Request) override;
- bool CancelLoad() override { return false; }
+ bool CancelLoad() override;
+ bool CanPrepareAsync() const;
+ bool BeginPrepare(const FSplatLoadRequest& Request,FString& Error);
+ EPreparedPoll PollPrepared(const FTransform& Placement,FString& Error);
  bool SetPlacement(const FTransform& Placement) override;
  void Unload() override;
  FSplatRendererStatus GetStatus() const override;
@@ -21,6 +27,9 @@ public:
 private:
  TWeakObjectPtr<UWorld> World;
  TWeakObjectPtr<AActor> Actor;
+ TUniquePtr<FGuwinstonAsyncState> AsyncState;
+ // Only the new transient render-only asset is eligible for early CPU release.
+ TWeakObjectPtr<UObject> RenderOnlyAsset;
  FSplatRendererStatus Status;
  double UnitScale = 1.0;
  FRenderCommandFence ReleaseFence;

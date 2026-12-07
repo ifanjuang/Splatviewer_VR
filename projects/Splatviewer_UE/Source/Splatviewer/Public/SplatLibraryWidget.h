@@ -14,6 +14,8 @@ class SPLATVIEWER_API USplatLibraryWidget : public UUserWidget {
 public:
  void InitializeLibrary(const FString& InitialDirectory,bool bInVR);
  void RefreshView();
+ void ReportFolderLoadResult(const FString& Message);
+ UFUNCTION() void CancelPreparation();
  UFUNCTION() void Previous();
  UFUNCTION() void Next();
  UFUNCTION() void OpenSelected();

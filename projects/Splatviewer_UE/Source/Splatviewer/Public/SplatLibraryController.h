@@ -12,6 +12,7 @@ class SPLATVIEWER_API ASplatLibraryController : public APlayerController {
  GENERATED_BODY()
 public:
  void ToggleLibrary();
+ void ReportFolderLoadResult(const FString& Message);
 protected:
  virtual void SetupInputComponent() override;
  virtual void PlayerTick(float DeltaTime) override;

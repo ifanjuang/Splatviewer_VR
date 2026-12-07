@@ -11,6 +11,8 @@
 #include "HAL/FileManager.h"
 
 ASplatLabGameMode::ASplatLabGameMode() {
+ PrimaryActorTick.bCanEverTick=true;
+ PrimaryActorTick.bStartWithTickEnabled=true;
  // Experimental UMG host; opt in until UE5.9 packaged/Quest qualification.
  if (FParse::Param(FCommandLine::Get(),TEXT("LibraryUI")) ||
      (FParse::Param(FCommandLine::Get(),TEXT("vr")) && !FParse::Param(FCommandLine::Get(),TEXT("desktop")) && !FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls")))) PlayerControllerClass=ASplatLibraryController::StaticClass();
@@ -19,6 +21,7 @@ ASplatLabGameMode::ASplatLabGameMode() {
 ASplatLabGameMode::~ASplatLabGameMode() = default;
 void ASplatLabGameMode::StartPlay() {
  Super::StartPlay();
+ bAsyncFolderImport=FParse::Param(FCommandLine::Get(),TEXT("AsyncPly"));
 
  FString AppearancePath;
  FString SplatPath;
@@ -112,6 +115,7 @@ void ASplatLabGameMode::StartPlay() {
 }
 void ASplatLabGameMode::EndPlay(const EEndPlayReason::Type Reason) {
  bPlacementAvailable=false;
+ PendingFrameIndex=INDEX_NONE; PendingFolder=FSplatFolderAsset{};
  CurrentFrameIndex=INDEX_NONE;
  CurrentFolderAsset=FSplatFolderAsset{};
 
@@ -165,9 +169,10 @@ bool ASplatLabGameMode::ApplyPlacement(const FTransform& Value) {
  return true;
 }
 
-bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 FrameIndex,const FTransform& NewPlacement,FString& Error) {
+bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 FrameIndex,const FTransform& NewPlacement,bool bNewAsset,FString& Error) {
  check(IsInGameThread());
  Error.Reset();
+ if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy; cancel or wait for completion"); return false; }
  if (!Folder.Frames.IsValidIndex(FrameIndex)) { Error=TEXT("Frame index out of range"); return false; }
  if (!FPaths::FileExists(Folder.Frames[FrameIndex])) { Error=TEXT("Frame file missing"); return false; }
  if (!Renderer) Renderer=MakeUnique<FGuwinstonRenderer>(GetWorld());
@@ -176,11 +181,24 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  Request.UniformSourceScale=Folder.SourceScale;
  Request.Placement=NewPlacement;
  // Sidecars are discovery candidates only. Never apply them to an arbitrary frame.
+ if (bAsyncFolderImport) {
+  if (!Renderer->BeginPrepare(Request,Error)) return false;
+  bPendingNewAsset=bNewAsset;
+  if (bNewAsset) PendingFolder=Folder;
+  PendingFrameIndex=FrameIndex;
+  return true;
+ }
  if (!Renderer->BeginLoad(Request)) {
   Error=Renderer->GetStatus().Error;
   if (!AppearanceActor) { bPlacementAvailable=false; CurrentFrameIndex=INDEX_NONE; }
   return false;
  }
+ if (bNewAsset) CurrentFolderAsset=Folder;
+ CommitFolderFrame(FrameIndex,NewPlacement);
+ return true;
+}
+
+void ASplatLabGameMode::CommitFolderFrame(int32 FrameIndex,const FTransform& NewPlacement) {
  if (AppearanceActor) {
   AppearanceActor->UnloadAppearance();
   AppearanceActor->Destroy();
@@ -190,28 +208,49 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  bPlacementAvailable=true;
  CurrentFrameIndex=FrameIndex;
  UE_LOG(LogTemp,Display,TEXT("Asset frame submitted %d/%d; GPU readiness not verified"),
-   FrameIndex+1,Folder.Frames.Num());
- return true;
+   FrameIndex+1,CurrentFolderAsset.Frames.Num());
+}
+
+void ASplatLabGameMode::Tick(float DeltaSeconds) {
+ Super::Tick(DeltaSeconds);
+ if (!IsFolderLoadPending() || !Renderer) return;
+ FString Error;
+ const FTransform NextPlacement=bPendingNewAsset?FTransform::Identity:Placement;
+ const EPreparedPoll Result=Renderer->PollPrepared(NextPlacement,Error);
+ if (Result==EPreparedPoll::Pending) return;
+ if (Result==EPreparedPoll::Submitted) {
+  if (bPendingNewAsset) CurrentFolderAsset=MoveTemp(PendingFolder);
+  CommitFolderFrame(PendingFrameIndex,NextPlacement);
+  Error=TEXT("Frame submitted (GPU readiness unverified)");
+ } else if (Result==EPreparedPoll::Discarded) Error=TEXT("Preparation cancelled; previous asset retained");
+ PendingFolder=FSplatFolderAsset{};
+ PendingFrameIndex=INDEX_NONE;
+ bPendingNewAsset=false;
+ UE_LOG(LogTemp,Display,TEXT("Async folder import: %s"),*Error);
+ if (auto* C=Cast<ASplatLibraryController>(GetWorld()->GetFirstPlayerController()))
+  C->ReportFolderLoadResult(Error);
+}
+
+bool ASplatLabGameMode::CancelFolderLoad() {
+ return IsFolderLoadPending() && Renderer && Renderer->CancelLoad();
 }
 
 bool ASplatLabGameMode::OpenAssetFolder(const FString& Directory,FString& Error) {
  FSplatFolderAsset Candidate;
  if (!USplatFolderAssetLibrary::InspectAsset(Directory,Candidate,Error)) return false;
- if (!SubmitFolderFrame(Candidate,0,FTransform::Identity,Error)) return false;
- CurrentFolderAsset=MoveTemp(Candidate);
- UE_LOG(LogTemp,Display,TEXT("Folder asset: %s (%d frames, fps=%g; 0 means unspecified)"),
-    *CurrentFolderAsset.Directory,CurrentFolderAsset.Frames.Num(),CurrentFolderAsset.FPS);
- return true;
+ return SubmitFolderFrame(Candidate,0,FTransform::Identity,true,Error);
 }
 
 bool ASplatLabGameMode::SelectAssetFrame(int32 FrameIndex,FString& Error) {
+ if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (FrameIndex==CurrentFrameIndex && bPlacementAvailable) { Error.Reset(); return true; }
  // Manual frame selection only until an asynchronous resident-frame backend exists.
- return SubmitFolderFrame(CurrentFolderAsset,FrameIndex,Placement,Error);
+ return SubmitFolderFrame(CurrentFolderAsset,FrameIndex,Placement,false,Error);
 }
 
 bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
  Error.Reset();
+ if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (Direction!=1 && Direction!=-1) { Error=TEXT("Invalid direction"); return false; }
  if (CurrentFolderAsset.Directory.IsEmpty()) { Error=TEXT("Open an asset folder first"); return false; }
  const FString Parent=FPaths::GetPath(CurrentFolderAsset.Directory);
@@ -226,9 +265,7 @@ bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
   const int32 Next=static_cast<int32>((static_cast<int64>(Index)+Names.Num()+static_cast<int64>(Direction)*Step)%Names.Num());
   FSplatFolderAsset Candidate; FString CandidateError;
   if (!USplatFolderAssetLibrary::InspectAsset(FPaths::Combine(Parent,Names[Next]),Candidate,CandidateError)) continue;
-  if (!SubmitFolderFrame(Candidate,0,FTransform::Identity,Error)) return false;
-  CurrentFolderAsset=MoveTemp(Candidate);
-  return true;
+  return SubmitFolderFrame(Candidate,0,FTransform::Identity,true,Error);
  }
  Error=TEXT("No other valid asset folder");
  return false;

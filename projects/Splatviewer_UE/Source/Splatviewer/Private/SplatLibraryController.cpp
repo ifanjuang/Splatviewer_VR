@@ -138,3 +138,7 @@ void ASplatLibraryController::EndPlay(const EEndPlayReason::Type Reason) {
  Library=nullptr;
  Super::EndPlay(Reason);
 }
+
+void ASplatLibraryController::ReportFolderLoadResult(const FString& Message) {
+ if (Library) Library->ReportFolderLoadResult(Message);
+}

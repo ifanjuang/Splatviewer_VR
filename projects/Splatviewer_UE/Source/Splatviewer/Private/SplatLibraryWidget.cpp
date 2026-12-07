@@ -77,6 +77,7 @@ TSharedRef<SWidget> USplatLibraryWidget::RebuildWidget() {
   AddButton(Right,TEXT("Next frame"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::NextFrame);
   if (bVR) AddText(Main,16)->SetText(FText::FromString(TEXT("B: close | Right stick left/right: select | up: parent | down: enter folder | click: open | X: favorite | Y: favorites | Left stick click: open current")));
   Status=AddText(Main,16);
+  AddButton(Main,TEXT("Cancel preparation"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::CancelPreparation);
   AddButton(Main,TEXT("Close"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::ClosePanel);
  }
  RefreshView();
@@ -141,7 +142,7 @@ void USplatLibraryWidget::OpenPath(const FString& Path,bool bAllowNavigation) {
  FString Error;
  if (bAllowNavigation && !Model->HasDirectPly(Path)) Model->Navigate(Path,Error);
  else if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
-  if (Mode->OpenAssetFolder(Path,Error)) Error=TEXT("Import submitted (GPU readiness unverified)");
+  if (Mode->OpenAssetFolder(Path,Error)) Error=Mode->IsFolderLoadPending()?TEXT("Preparing PLY on CPU; previous asset retained"):TEXT("Import submitted (GPU readiness unverified)");
  } else Error=TEXT("Viewer unavailable");
  SetStatus(Error); RefreshView();
 }
@@ -160,9 +161,15 @@ void USplatLibraryWidget::StepFrame(int32 Delta) {
  if (Asset.Frames.IsEmpty()) return;
  const int32 Index=FMath::Clamp(Mode->GetCurrentFrameIndex()+Delta,0,Asset.Frames.Num()-1);
  FString Error;
- if (Mode->SelectAssetFrame(Index,Error)) Error=TEXT("Frame submitted (GPU readiness unverified)");
+ if (Mode->SelectAssetFrame(Index,Error)) Error=Mode->IsFolderLoadPending()?TEXT("Preparing frame on CPU"):TEXT("Frame submitted (GPU readiness unverified)");
  SetStatus(Error); RefreshView();
 }
 void USplatLibraryWidget::PreviousFrame() { StepFrame(-1); }
 void USplatLibraryWidget::NextFrame() { StepFrame(1); }
 void USplatLibraryWidget::ClosePanel() { if (auto* C=Cast<ASplatLibraryController>(GetOwningPlayer())) C->ToggleLibrary(); }
+
+void USplatLibraryWidget::ReportFolderLoadResult(const FString& Message) { SetStatus(Message); RefreshView(); }
+void USplatLibraryWidget::CancelPreparation() {
+ if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr)
+  if (Mode->CancelFolderLoad()) SetStatus(TEXT("Discard requested; draining CPU worker"));
+}

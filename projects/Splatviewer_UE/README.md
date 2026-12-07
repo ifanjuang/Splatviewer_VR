@@ -145,3 +145,49 @@ entry, fixed pivot and release. Splatviewer.XR.TriggerDamping adds smooth
 convergence, small-angle threshold, filtered pivot, reset and discontinuity
 checks. Defaults are initial tuning values, not headset measurements.
 UE build/headset tests remain NOT RUN.
+
+
+## Experimental bounded asynchronous PLY preparation
+
+Build a separate, disposable Guwinston lab:
+
+    & ./tools/unreal/PrepareRenderer.ps1 -Candidate guwinston -LabRoot 'Q:/GS_Lab_Async' -WithAsyncPreparation
+    & ./tools/unreal/Build.ps1 -EngineRoot 'C:/Program Files/Epic Games/UE_5.9' -ProjectPath 'Q:/GS_Lab_Async/guwinston/project/Splatviewer.uproject' -Editor
+
+Launch the resulting UE editor game or separately packaged game with
+`-Asset="Q:/Assets/MyAsset" -AsyncPly -LibraryUI -desktop -nohmd`
+or `-Asset="Q:/Assets/MyAsset" -AsyncPly -vr`. The async flag is explicit;
+if the patched backend is not installed, the folder request fails rather than
+silently doing an expensive synchronous import. Direct -Splat and -Appearance
+keep the previous diagnostic path.
+
+Pinned source patch extracts the exact upstream compressed stream builder
+into a plain CPU helper. A dedicated worker reads and validates binary
+little-endian float32 vertex-first PLY, decodes and compresses without
+UObject creation, editor dialogs, shadow/selection shell generation or
+serialization copies. One job maximum; 512 MiB input, 3M vertices and
+64 KiB header limits for this experiment. Trailing metadata is ignored,
+not validated. Reject truncated vertex records, missing core properties,
+nonfinite/extreme values, unsupported SH layout and unsupported endian.
+This is not a general PLY security audit. These are input limits, not
+a total RAM/VRAM cap. No source geometry changes or automatic downsampling.
+
+Only the game thread publishes the new transient asset after successful
+CPU preparation. The previous asset remains displayed during preparation
+and on rejected/cancelled preparation. The old proxy owns its shared data
+until render-thread teardown; the old transient asset releases its CPU
+reference. A render-command fence limits overlap with the previous
+release, but is not proof of GPU retirement or upload completion.
+A cancelled worker drains without publishing; shutdown joins it.
+No UObject/actor/world/renderer pointer is captured by the worker.
+
+The library reports CPU preparation versus Submitted; it must not claim
+Ready. Async frame switching is manual in this increment. A still requires
+qualified timed playback, GPU-ready acknowledgement and resident-frame
+management. No physics binding, selection or shadow proxy in this fast path.
+The separate pinned binding/radix qualification patch cannot yet be combined
+with this patch. Native automation Splatviewer.Streaming.BoundedPreparation
+is conditional on the patched plugin; test it in UE5.9. CPU CI tests the
+patch mechanics and hash guards, not C++ execution. Actual UE5.9 build,
+packaged GPU resource lifetimes, Quest performance and memory remain
+unmeasured. Keep the existing renderer path for comparison.
