@@ -16,6 +16,9 @@ public:
  void RefreshView();
  void ReportFolderLoadResult(const FString& Message);
  UFUNCTION() void CancelPreparation();
+ UFUNCTION() void TogglePlayback();
+ UFUNCTION() void IncreaseFPS();
+ UFUNCTION() void DecreaseFPS();
  UFUNCTION() void Previous();
  UFUNCTION() void Next();
  UFUNCTION() void OpenSelected();
