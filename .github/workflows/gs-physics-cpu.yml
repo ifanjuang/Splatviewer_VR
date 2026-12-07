@@ -40,3 +40,12 @@ jobs:
           PYTHONPATH: tools/sapiens_physics_baker:tools/unreal/physics
         run: |
           python -m unittest discover -s tools/unreal/physics -p "test_*.py" -v
+
+      - name: Verify patches on pinned upstream Guwinston source (no native compilation)
+        run: |
+          git init "$RUNNER_TEMP/guwinston"
+          git -C "$RUNNER_TEMP/guwinston" remote add origin https://github.com/guwinston/UEGaussianSplatting.git
+          git -C "$RUNNER_TEMP/guwinston" fetch --depth 1 origin 40e453e8bd6f058690e250c6d154237f80a5ed2b
+          git -C "$RUNNER_TEMP/guwinston" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/guwinston" rev-parse HEAD)" = 40e453e8bd6f058690e250c6d154237f80a5ed2b
+          python tools/unreal/physics/verify_guwinston_patchset.py "$RUNNER_TEMP/guwinston/Plugins/GaussianSplattingRenderer"
