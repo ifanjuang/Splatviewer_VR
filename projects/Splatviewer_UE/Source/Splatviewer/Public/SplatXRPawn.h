@@ -1,7 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/Pawn.h"
-#include "SpatialInteraction.h"
+#include "XRCameraNavigation.h"
 #include "SplatTrackedHand.h"
 #include "SplatHandCapture.h"
 #include "SplatXRPawn.generated.h"
@@ -25,10 +25,8 @@ public:
  UPROPERTY(EditAnywhere, Category="Locomotion") float SnapAngle=45.0f;
  UPROPERTY(EditAnywhere, Category="Locomotion") bool bSnapTurn=true;
  UPROPERTY(EditAnywhere, Category="Locomotion") float StickDeadzone=0.2f;
- void SetLocomotionBlocked(bool bBlocked) { bLocomotionBlocked=bBlocked; bWaitForNeutral=true; Interaction.Reset(); }
  UPROPERTY(EditAnywhere, Category="Locomotion") float VerticalSpeedCm=150.0f;
- UPROPERTY(EditAnywhere, Category="Manipulation", meta=(ClampMin="0.05",ClampMax="1.0")) float GrabPrecisionGain=1.0f;
- UPROPERTY(EditAnywhere, Category="Manipulation") bool bAdaptiveGrabRotation=true;
+ UPROPERTY(EditAnywhere, Category="Locomotion") bool bSmoothGrabRotation=true;
  UPROPERTY(EditAnywhere, Category="Hands") bool bShowHandProxies=true;
  const FSplatTrackedHand& GetTrackedHand(bool bRight) const { return bRight?RightHand:LeftHand; }
 private:
@@ -38,15 +36,13 @@ private:
  FTransform CaptureOrigin;
  double CaptureStartSeconds=0;
  void UpdateTrackedHands();
- FSpatialInteraction Interaction;
- uint64 ActiveRequestId=0;
- float LeftGrip=0, RightGrip=0;
- void SetLeftGrip(float V) { LeftGrip=V; }
+ FXRCameraNavigation Navigation;
+ float RightGrip=0, RightTrigger=0;
  void SetRightGrip(float V) { RightGrip=V; }
- bool UpdateInteraction(float Dt);
+ void SetRightTrigger(float V) { RightTrigger=V; }
+ bool UpdateCameraNavigation(float Dt);
  bool bSnapReady=true;
- bool bLocomotionBlocked=false;
- bool bWaitForNeutral=false;
+ bool bVerticalNeedsNeutral=false,bTurnNeedsNeutral=false;
  float ForwardAxis=0, RightAxis=0, TurnAxis=0, VerticalAxis=0;
  void Forward(float V) { ForwardAxis=V; }
  void Right(float V) { RightAxis=V; }
