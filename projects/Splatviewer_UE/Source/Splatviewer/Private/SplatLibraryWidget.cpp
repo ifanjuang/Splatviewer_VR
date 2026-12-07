@@ -8,6 +8,13 @@
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
 #include "Components/Border.h"
+#include "Components/Image.h"
+#include "Components/SizeBox.h"
+#include "Components/ScaleBox.h"
+#include "Engine/Texture2D.h"
+#include "IImageWrapperModule.h"
+#include "Modules/ModuleManager.h"
+#include "Async/Async.h"
 #include "Components/TextBlock.h"
 #include "Components/Button.h"
 #include "Components/EditableTextBox.h"
@@ -65,6 +72,15 @@ TSharedRef<SWidget> USplatLibraryWidget::RebuildWidget() {
   Columns->AddChildToHorizontalBox(Left)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
   Columns->AddChildToHorizontalBox(Right)->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
   Listing=AddText(Left,20);
+  auto* PreviewBox=WidgetTree->ConstructWidget<USizeBox>();
+  PreviewBox->SetHeightOverride(144.f);
+  auto* Fit=WidgetTree->ConstructWidget<UScaleBox>();
+  Fit->SetStretch(EStretch::ScaleToFit);
+  PreviewImage=WidgetTree->ConstructWidget<UImage>();
+  PreviewImage->SetVisibility(ESlateVisibility::Collapsed);
+  Fit->SetContent(PreviewImage);
+  PreviewBox->SetContent(Fit);
+  Right->AddChildToVerticalBox(PreviewBox);
   Details=AddText(Right,19);
   AddButton(Left,TEXT("Up"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::Previous);
   AddButton(Left,TEXT("Down"))->OnClicked.AddDynamic(this,&USplatLibraryWidget::Next);
@@ -108,9 +124,10 @@ void USplatLibraryWidget::RefreshView() {
  if (Lines.IsEmpty()) Lines=TEXT("(No subfolders)");
  Listing->SetText(FText::FromString(Lines));
  FSplatFolderAsset Asset; FString Error;
- FString Info;
+ FString Info,Preview;
  const FString Path=Model->GetSelectedPath();
  if (Model->InspectSelection(Asset,Error)) {
+  Preview=Asset.PreviewPath;
   Info=FString::Printf(TEXT("%s\n%d PLY | %s\nFPS: %s\nAppearance: %s\nPhysics: %s"),
    *FPaths::GetCleanFilename(Path),Asset.Frames.Num(),Asset.Frames.Num()>1?TEXT("Sequence"):TEXT("Static"),
    Asset.FPS>0?*FString::SanitizeFloat(Asset.FPS):TEXT("unspecified"),
@@ -125,9 +142,10 @@ void USplatLibraryWidget::RefreshView() {
   if (Mode->GetCurrentFrameIndex()!=INDEX_NONE)
    Info+=FString::Printf(TEXT("\n\nSubmitted: %s\nFrame %d / %d"),*FPaths::GetCleanFilename(Loaded.Directory),
       Mode->GetCurrentFrameIndex()+1,Loaded.Frames.Num());
-  Info+=FString::Printf(TEXT("\\nTarget FPS: %.2f | CPU cache: %.1f MiB"),Mode->GetPlaybackFPS(),Mode->GetPreparedCacheBytes()/(1024.*1024.));
+  Info+=FString::Printf(TEXT("\nTarget FPS: %.2f | CPU cache: %.1f MiB"),Mode->GetPlaybackFPS(),Mode->GetPreparedCacheBytes()/(1024.*1024.));
  }
  Details->SetText(FText::FromString(Info));
+ SetPreviewPath(Preview);
 }
 
 void USplatLibraryWidget::Previous() { if (Model) { Model->MoveSelection(-1); RefreshView(); } }
@@ -196,4 +214,65 @@ void USplatLibraryWidget::DecreaseFPS() {
  if (auto* Mode=GetWorld()?GetWorld()->GetAuthGameMode<ASplatLabGameMode>():nullptr) {
   Mode->SetPlaybackFPS(FMath::Max(1.,Mode->GetPlaybackFPS()-1.)); RefreshView();
  }
+}
+
+void USplatLibraryWidget::SetPreviewPath(const FString& Path) {
+ const auto Revision=FSplatPreviewRevision::Inspect(Path);
+ if (Revision==DesiredPreview) return;
+ DesiredPreview=Revision;
+ if (PreviewImage) {
+  PreviewImage->SetBrushFromTexture(nullptr);
+  PreviewImage->SetVisibility(ESlateVisibility::Collapsed);
+ }
+ PreviewTexture=nullptr;
+ CompletedPreview=FSplatPreviewRevision{};
+ PumpPreview();
+}
+void USplatLibraryWidget::PumpPreview() {
+ check(IsInGameThread());
+ if (!PreviewImage) return;
+ if (PreviewFuture.IsValid()) {
+  if (!PreviewFuture.IsReady()) return;
+  auto Pixels=PreviewFuture.Get();
+  PreviewFuture=TFuture<FSplatPreviewPixels>();
+  if (ActivePreview==DesiredPreview) {
+   CompletedPreview=ActivePreview; // don't retry a corrupt image on every tick
+   if (Pixels.IsValid() && FSplatPreviewRevision::Inspect(ActivePreview.Path)==ActivePreview) {
+    auto* Texture=UTexture2D::CreateTransient(Pixels.Width,Pixels.Height,PF_B8G8R8A8);
+    if (Texture && Texture->GetPlatformData() && Texture->GetPlatformData()->Mips.Num()>0) {
+     auto& Bulk=Texture->GetPlatformData()->Mips[0].BulkData;
+     if (Bulk.GetBulkDataSize()==Pixels.BGRA.Num()) {
+      void* Dest=Bulk.Lock(LOCK_READ_WRITE);
+      if (Dest) FMemory::Memcpy(Dest,Pixels.BGRA.GetData(),Pixels.BGRA.Num());
+      Bulk.Unlock();
+      if (Dest) {
+       Texture->SRGB=true;
+       Texture->NeverStream=true;
+       Texture->UpdateResource();
+       PreviewTexture=Texture;
+       PreviewImage->SetBrushFromTexture(PreviewTexture,true);
+       PreviewImage->SetVisibility(ESlateVisibility::HitTestInvisible);
+      }
+     }
+    }
+   }
+  }
+ }
+ if (!DesiredPreview.IsValid() || CompletedPreview==DesiredPreview) return;
+ auto* Module=FModuleManager::LoadModulePtr<IImageWrapperModule>(TEXT("ImageWrapper"));
+ if (!Module) { CompletedPreview=DesiredPreview; return; }
+ ActivePreview=DesiredPreview;
+ const auto Revision=ActivePreview;
+ PreviewFuture=Async(EAsyncExecution::Thread,[Revision,Module](){
+  return DecodeSplatPreview(Revision,*Module);
+ });
+}
+void USplatLibraryWidget::NativeTick(const FGeometry& Geometry,float DeltaSeconds) {
+ Super::NativeTick(Geometry,DeltaSeconds);
+ PumpPreview();
+}
+void USplatLibraryWidget::BeginDestroy() {
+ // No callback holds this widget; drain the single bounded worker before teardown.
+ if (PreviewFuture.IsValid()) { PreviewFuture.Wait(); PreviewFuture=TFuture<FSplatPreviewPixels>(); }
+ Super::BeginDestroy();
 }
