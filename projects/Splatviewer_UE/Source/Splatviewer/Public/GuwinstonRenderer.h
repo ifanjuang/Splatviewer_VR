@@ -37,6 +37,7 @@ private:
  FSplatRendererStatus Status;
  double UnitScale = 1.0;
  FRenderCommandFence ReleaseFence;
+ FRenderCommandFence SubmissionFence;
  TArray<int32> DiagnosticPackedOwners;
  FGaussianBindingSimilarity DiagnosticSimilarity;
 };
