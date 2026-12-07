@@ -242,6 +242,7 @@ bool ASplatLabGameMode::OpenAssetFolder(const FString& Directory,FString& Error)
 }
 
 bool ASplatLabGameMode::SelectAssetFrame(int32 FrameIndex,FString& Error) {
+ if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (FrameIndex==CurrentFrameIndex && bPlacementAvailable) { Error.Reset(); return true; }
  // Manual frame selection only until an asynchronous resident-frame backend exists.
  return SubmitFolderFrame(CurrentFolderAsset,FrameIndex,Placement,false,Error);
@@ -249,6 +250,7 @@ bool ASplatLabGameMode::SelectAssetFrame(int32 FrameIndex,FString& Error) {
 
 bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
  Error.Reset();
+ if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (Direction!=1 && Direction!=-1) { Error=TEXT("Invalid direction"); return false; }
  if (CurrentFolderAsset.Directory.IsEmpty()) { Error=TEXT("Open an asset folder first"); return false; }
  const FString Parent=FPaths::GetPath(CurrentFolderAsset.Directory);
