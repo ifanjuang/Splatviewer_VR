@@ -11,6 +11,7 @@ from patch_guwinston_mapping import blob, replace_once
 BASE=Path("Source/GaussianSplatting")
 H=BASE/"Public/GaussianSplatViewExtension.h"
 C=BASE/"Private/GaussianSplatViewExtension.cpp"
+API=BASE/"Public/GaussianSplatLabGpuCache.h"
 PIN={H:"3d96825bbd28674f5260673cb4c3ce178cbe7d1d",
      C:"635d9f0d7816d86a9134c7125aa3667f04da0e22"}
 STREAMS=("PackedPosition","PackedColor","PackedRotation","PackedScale",
@@ -18,8 +19,34 @@ STREAMS=("PackedPosition","PackedColor","PackedRotation","PackedScale",
 COUNTS=("TotalSplats","TotalChunks","TotalSHCodebookEntries","TotalSHWords")
 OFFSETS=("SplatOffsets","ChunkOffsets","SHCodebookOffsets","SHWordOffsets")
 
+API_SOURCE=b"""#pragma once
+#include "CoreMinimal.h"
+struct FGaussianSplatCompressedData;
+// Returns true when a render command was queued, NOT when GPU-ready.
+GAUSSIANSPLATTING_API bool QueueGaussianSplatLabGpuWarm(
+    const TSharedPtr<FGaussianSplatCompressedData>& Payload);
+"""
+
+def share_uploader(c):
+    start=b"    auto UploadStaticBufferToPooled = [&](\n"
+    end=b"    };\n\n    UploadStaticBufferToPooled(StaticPackedPositionPooled,"
+    if c.count(start)!=1 or c.count(end)!=1:
+        raise ValueError("Unexpected upstream static uploader boundaries")
+    i=c.index(start)
+    j=c.index(end,i)+len(b"    };")
+    old=c[i:j]
+    helper=replace_once(old,start,b"static void LabUploadStaticBufferToPooled(\n        FRHICommandListImmediate& RHICmdList,\n")
+    helper=helper[:-len(b"    };")]+b"}"
+    c=c[:i]+c[j:]
+    if c.count(b"    UploadStaticBufferToPooled(")!=9:
+        raise ValueError("Unexpected static buffer stream count")
+    c=c.replace(b"    UploadStaticBufferToPooled(",b"    LabUploadStaticBufferToPooled(RHICmdList,")
+    return replace_once(c,b"void FGaussianSplatViewExtension::PruneLabStaticCache(",helper+b"\n\nvoid FGaussianSplatViewExtension::PruneLabStaticCache(")
+
+
 def transform(sources):
     h,c=sources[H],sources[C]
+    h=replace_once(h,b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);",b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);\n    void WarmLabStaticCache(FRHICommandListImmediate& RHICmdList,const TSharedPtr<FGaussianSplatCompressedData>& Data);")
     members="".join("        TRefCountPtr<FRDGPooledBuffer> "+n+";\n" for n in STREAMS)
     members+="".join("        int32 "+n+"=0;\n" for n in COUNTS)
     block="""
@@ -41,6 +68,8 @@ def transform(sources):
                    block.encode()+b"    /** Returns true if ValidProxies matches the current CachedProxySet and buffers are live. */")
     c=replace_once(c,b'#include "GaussianSplatCVars.h"',b'''#include "GaussianSplatCVars.h"
 #include "HAL/IConsoleManager.h"
+#include "GaussianSplatLabGpuCache.h"
+#include "RenderingThread.h"
 
 static TAutoConsoleVariable<int32> CVarLabStaticCacheMiB(
     TEXT("gs.LabStaticCacheMiB"), 0,
@@ -114,7 +143,93 @@ void FGaussianSplatViewExtension::RememberLabStaticCache(
         b"    CachedProxySet = ValidProxies;\n    bCachedEnableHigherOrderSH = bEnableHigherOrderSH;\n    RememberLabStaticCache(ValidProxies,bEnableHigherOrderSH);")
     c=replace_once(c,b"    TRACE_CPUPROFILER_EVENT_SCOPE(GaussianSplat_PrePostProcessPass_CPU);",
         b"    TRACE_CPUPROFILER_EVENT_SCOPE(GaussianSplat_PrePostProcessPass_CPU);\n    PruneLabStaticCache(LabStaticCacheLimit());")
-    return {H:h,C:c}
+    c=share_uploader(c)
+    warm=r"""
+// One immutable payload, no proxy/actor creation and no mutation of the
+// currently selected global buffers, offsets, sorter or view history.
+void FGaussianSplatViewExtension::WarmLabStaticCache(
+    FRHICommandListImmediate& RHICmdList,const TSharedPtr<FGaussianSplatCompressedData>& Data)
+{
+    check(IsInRenderingThread());
+    const uint64 Limit=LabStaticCacheLimit();
+    PruneLabStaticCache(Limit);
+    if (!Limit || !Data || !Data->bLabImmutablePreparedPayload || !Data->IsValid() ||
+        Data->SplatCount>3000000 || GMaxRHIFeatureLevel<ERHIFeatureLevel::SM5) return;
+    const bool bSH=GaussianSplatCVars::GetEnableHigherOrderSHOnRenderThread()!=0;
+    for (int32 I=0;I<LabStaticLRU.Num();++I)
+    {
+        if (LabStaticLRU[I].Payload.Pin()==Data && LabStaticLRU[I].bSH==bSH)
+        {
+            FLabStaticSnapshot E=MoveTemp(LabStaticLRU[I]);
+            LabStaticLRU.RemoveAt(I);
+            LabStaticLRU.Add(MoveTemp(E));
+            return;
+        }
+    }
+    FLabStaticSnapshot E;
+    E.Payload=Data;
+    E.bSH=bSH;
+    E.TotalSplats=Data->SplatCount;
+    E.TotalChunks=Data->GetChunkCount();
+    E.TotalSHWords=bSH?Data->PackedSHData.Num():0;
+    E.TotalSHCodebookEntries=E.TotalSHWords>0?Data->SHCodebook.Num():0;
+    E.Bytes=22ull*E.TotalSplats+32ull*E.TotalChunks+4ull*E.TotalSHWords+4ull*E.TotalSHCodebookEntries;
+    if (E.Bytes>Limit) return;
+    PruneLabStaticCache(Limit-E.Bytes);
+    // Eight retained entries maximum including this candidate.
+    while (LabStaticLRU.Num()>=8) LabStaticLRU.RemoveAt(0);
+    TArray<uint32> ObjectIndices;
+    ObjectIndices.SetNumZeroed(E.TotalSplats);
+    LabUploadStaticBufferToPooled(RHICmdList,E.PackedPosition,
+        sizeof(uint16),Data->PackedPositions.Num(),Data->PackedPositions.GetData(),
+        Data->PackedPositions.Num()*sizeof(uint16),TEXT("GS_WarmPackedPositions"),false);
+    LabUploadStaticBufferToPooled(RHICmdList,E.PackedColor,
+        sizeof(uint32),E.TotalSplats,Data->PackedColors.GetData(),
+        E.TotalSplats*sizeof(uint32),TEXT("GS_WarmPackedColors"),true);
+    LabUploadStaticBufferToPooled(RHICmdList,E.PackedRotation,
+        sizeof(uint32),E.TotalSplats,Data->PackedRotations.GetData(),
+        E.TotalSplats*sizeof(uint32),TEXT("GS_WarmPackedRotations"),true);
+    LabUploadStaticBufferToPooled(RHICmdList,E.PackedScale,
+        sizeof(uint32),E.TotalSplats,Data->PackedScales.GetData(),
+        E.TotalSplats*sizeof(uint32),TEXT("GS_WarmPackedScales"),true);
+    LabUploadStaticBufferToPooled(RHICmdList,E.ChunkPositionMin,
+        sizeof(FVector4f),E.TotalChunks,Data->ChunkPositionMins.GetData(),
+        E.TotalChunks*sizeof(FVector4f),TEXT("GS_WarmChunkMin"),true);
+    LabUploadStaticBufferToPooled(RHICmdList,E.ChunkPositionMax,
+        sizeof(FVector4f),E.TotalChunks,Data->ChunkPositionMaxs.GetData(),
+        E.TotalChunks*sizeof(FVector4f),TEXT("GS_WarmChunkMax"),true);
+    LabUploadStaticBufferToPooled(RHICmdList,E.ObjectIndex,
+        sizeof(uint32),E.TotalSplats,ObjectIndices.GetData(),
+        E.TotalSplats*sizeof(uint32),TEXT("GS_WarmObjectIndex"),false);
+    if (E.TotalSHWords>0)
+    {
+        LabUploadStaticBufferToPooled(RHICmdList,E.PackedSHData,
+            sizeof(uint32),E.TotalSHWords,Data->PackedSHData.GetData(),
+            E.TotalSHWords*sizeof(uint32),TEXT("GS_WarmSHData"),true);
+        LabUploadStaticBufferToPooled(RHICmdList,E.SHCodebook,
+            sizeof(float),E.TotalSHCodebookEntries,Data->SHCodebook.GetData(),
+            E.TotalSHCodebookEntries*sizeof(float),TEXT("GS_WarmSHCodebook"),true);
+    }
+    LabStaticLRU.Add(MoveTemp(E));
+}
+
+bool QueueGaussianSplatLabGpuWarm(const TSharedPtr<FGaussianSplatCompressedData>& Payload)
+{
+    check(IsInGameThread());
+    if (!Payload || !Payload->bLabImmutablePreparedPayload ||
+        CVarLabStaticCacheMiB.GetValueOnGameThread()<=0) return false;
+    ENQUEUE_RENDER_COMMAND(GaussianSplatLabWarm)(
+        [Payload](FRHICommandListImmediate& RHICmdList)
+        {
+            auto Extension=FGaussianSplatViewExtension::Get();
+            if (Extension) Extension->WarmLabStaticCache(RHICmdList,Payload);
+        });
+    return true;
+}
+
+"""
+    c=replace_once(c,b"void FGaussianSplatViewExtension::RebuildStaticBuffers(",warm.encode()+b"void FGaussianSplatViewExtension::RebuildStaticBuffers(")
+    return {H:h,C:c,API:API_SOURCE}
 
 
 def apply(plugin):
@@ -128,6 +243,8 @@ def apply(plugin):
         if blob(raw)!=expected:
             raise ValueError("Unexpected upstream view extension: "+str(rel))
         sources[rel]=raw.replace(b"\r\n",b"\n")
+    if (root/API).exists():
+        raise ValueError("Unexpected existing GPU cache API header")
     patched=transform(sources)
     for rel,data in patched.items(): (root/rel).write_bytes(data)
     return {str(p):blob(data) for p,data in patched.items()}
