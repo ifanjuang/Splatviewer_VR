@@ -24,6 +24,7 @@ void ASplatLabGameMode::StartPlay() {
  Super::StartPlay();
  bAutoFace=!FParse::Param(FCommandLine::Get(),TEXT("NoAutoFace")) && !FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls"));
  bAsyncFolderImport=FParse::Param(FCommandLine::Get(),TEXT("AsyncPly"));
+ bGpuPrewarm=bAsyncFolderImport && FParse::Param(FCommandLine::Get(),TEXT("GpuPrewarm"));
  double Rate=10.; int32 MiB=512;
  if (FParse::Value(FCommandLine::Get(),TEXT("PlaybackFPS="),Rate) && FMath::IsFinite(Rate) && Rate>=1. && Rate<=240.) DefaultPlaybackRate=Rate;
  PlaybackRate=DefaultPlaybackRate;
@@ -233,6 +234,8 @@ void ASplatLabGameMode::Tick(float DeltaSeconds) {
   }
   return;
  }
+ // Optional GPU prewarm must run BEFORE the clock gate, while the old frame is active.
+ if (bGpuPrewarm && bPendingPlayback && Playback.bPlaying) Renderer->WarmPendingGpu();
  // Prepare the next frame immediately, but retain the current frame until due.
  if (bPendingPlayback && Playback.bPlaying && !Playback.IsDue()) return;
  FString Error;
