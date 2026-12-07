@@ -227,3 +227,16 @@ Native automation: Splatviewer.Streaming.SequenceClock and
 Splatviewer.Streaming.PreparedPayloadCache (latter requires patched
 backend). CPU CI does not execute these C++ tests. UE build, actual
 playback rate, memory and Quest comfort still NOT RUN.
+
+
+## Library preview
+
+The optional preview.jpg file is displayed for the selected asset in the
+common desktop/VR panel. One bounded CPU worker decodes JPEG, then the
+game thread creates a transient texture. Selection changes discard stale
+results; invalid or missing images remain hidden. Limits: 2 MiB compressed,
+1024 x 1024 maximum decoded dimensions. No preview generation, no PLY
+decoding, no writes into the asset directory. This is a supplied preview,
+not an attestation of the current Gaussian render. Native automation
+Splatviewer.Library.PreviewDecode is added; actual native UI and decoder
+tests remain unexecuted pending compilation.
