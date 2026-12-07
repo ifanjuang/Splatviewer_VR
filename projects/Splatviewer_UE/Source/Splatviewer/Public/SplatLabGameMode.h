@@ -20,6 +20,7 @@ public:
  bool OpenAssetFolder(const FString& Directory,FString& Error);
  UFUNCTION(BlueprintCallable, Category="Splatviewer|Library")
  bool SelectAssetFrame(int32 FrameIndex,FString& Error);
+ bool CycleSiblingAsset(int32 Direction,FString& Error);
  UFUNCTION(BlueprintPure, Category="Splatviewer|Library")
  FSplatFolderAsset GetCurrentFolderAsset() const { return CurrentFolderAsset; }
  const FSplatFolderAsset& GetCurrentFolderAssetRef() const { return CurrentFolderAsset; }
