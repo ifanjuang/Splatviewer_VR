@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "SplatFolderAsset.h"
+#include "SplatSequenceClock.h"
 #include "SplatLabGameMode.generated.h"
 
 class FGuwinstonRenderer;
@@ -22,6 +23,12 @@ public:
  UFUNCTION(BlueprintCallable, Category="Splatviewer|Library")
  bool SelectAssetFrame(int32 FrameIndex,FString& Error);
  bool CycleSiblingAsset(int32 Direction,FString& Error);
+ UFUNCTION(BlueprintCallable, Category="Splatviewer|Playback") bool TogglePlayback(FString& Error);
+ UFUNCTION(BlueprintCallable, Category="Splatviewer|Playback") void StopPlayback();
+ UFUNCTION(BlueprintCallable, Category="Splatviewer|Playback") bool SetPlaybackFPS(double FPS);
+ UFUNCTION(BlueprintPure, Category="Splatviewer|Playback") bool IsPlaying() const { return Playback.bPlaying; }
+ UFUNCTION(BlueprintPure, Category="Splatviewer|Playback") double GetPlaybackFPS() const { return PlaybackRate; }
+ int64 GetPreparedCacheBytes() const;
  bool IsFolderLoadPending() const { return PendingFrameIndex!=INDEX_NONE; }
  UFUNCTION(BlueprintCallable, Category="Splatviewer|Library") bool CancelFolderLoad();
  UFUNCTION(BlueprintPure, Category="Splatviewer|Library")
@@ -32,6 +39,11 @@ public:
 private:
  bool SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 FrameIndex,const FTransform& NewPlacement,bool bNewAsset,FString& Error);
  void CommitFolderFrame(int32 FrameIndex,const FTransform& NewPlacement);
+ FSplatSequenceClock Playback;
+ double PlaybackRate=10.;
+ double DefaultPlaybackRate=10.;
+ int64 CacheBudgetBytes=512ll*1024*1024;
+ bool bPendingPlayback=false;
  bool bAsyncFolderImport=false;
  FSplatFolderAsset PendingFolder;
  int32 PendingFrameIndex=INDEX_NONE;
