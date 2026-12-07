@@ -174,11 +174,12 @@ void ASplatXRPawn::UpdateTriggerNavigation() {
   if (RightTrigger>=.55f) ActiveTrigger=2;
   else if (LeftTrigger>=.55f) ActiveTrigger=1;
   else return;
+  MarkHandCaptureDiscontinuity();
  }
  const float Value=ActiveTrigger==2?RightTrigger:LeftTrigger;
  auto* Hand=ActiveTrigger==2?RightController.Get():LeftController.Get();
  if (Value<.35f || !Hand || !Hand->IsTracked()) {
-  ActiveTrigger=0; TriggerNavigation.Reset();
+  ActiveTrigger=0; TriggerNavigation.Reset(); MarkHandCaptureDiscontinuity();
   if (LeftTrigger>=.35f || RightTrigger>=.35f) bWaitForNeutral=true;
   return;
  }
