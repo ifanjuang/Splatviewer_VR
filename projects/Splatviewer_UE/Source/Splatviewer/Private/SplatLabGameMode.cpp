@@ -1,5 +1,6 @@
 #include "SplatLabGameMode.h"
 #include "GuwinstonRenderer.h"
+#include "SplatPrefetchPolicy.h"
 #include "HumanAssetAppearanceActor.h"
 #include "SplatXRPawn.h"
 #include "SplatLibraryController.h"
@@ -25,6 +26,7 @@ void ASplatLabGameMode::StartPlay() {
  Super::StartPlay();
  bAutoFace=!FParse::Param(FCommandLine::Get(),TEXT("NoAutoFace")) && !FParse::Param(FCommandLine::Get(),TEXT("LegacyXRControls"));
  bAsyncFolderImport=FParse::Param(FCommandLine::Get(),TEXT("AsyncPly"));
+ bPrefetchNeighbors=bAsyncFolderImport && FParse::Param(FCommandLine::Get(),TEXT("PrefetchNeighbors"));
  bGpuPrewarm=bAsyncFolderImport && FParse::Param(FCommandLine::Get(),TEXT("GpuPrewarm"));
  int32 GpuMiB=0;
  if (FParse::Value(FCommandLine::Get(),TEXT("GpuCacheMiB="),GpuMiB)) {
@@ -142,6 +144,8 @@ void ASplatLabGameMode::EndPlay(const EEndPlayReason::Type Reason) {
  bPendingAutoFace=false;
  bPlacementAvailable=false;
  PendingFrameIndex=INDEX_NONE; PendingFolder=FSplatFolderAsset{};
+ DeferredFrameIndex=INDEX_NONE; DeferredFolder=FSplatFolderAsset{}; NeighborQueue.Reset();
+ bSpeculativePending=false; SpeculativePath.Reset();
  CurrentFrameIndex=INDEX_NONE;
  CurrentFolderAsset=FSplatFolderAsset{};
 
@@ -208,6 +212,17 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  Request.Placement=NewPlacement;
  // Sidecars are discovery candidates only. Never apply them to an arbitrary frame.
  if (bAsyncFolderImport) {
+  // A speculative decode cannot be interrupted inside the pinned quantizer.
+  // Queue one foreground request and drain it without changing the active scene.
+  if (bSpeculativePending) {
+   DeferredFolder=Folder;
+   DeferredFrameIndex=FrameIndex;
+   DeferredPlacement=NewPlacement;
+   bDeferredNewAsset=bNewAsset;
+   if (SpeculativePath!=Request.AbsolutePath) Renderer->CancelLoad();
+   NeighborQueue.Reset();
+   return true;
+  }
   if (!Renderer->BeginPrepare(Request,Error)) return false;
   bPendingNewAsset=bNewAsset;
   if (bNewAsset) PendingFolder=Folder;
@@ -221,6 +236,7 @@ bool ASplatLabGameMode::SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 
  }
  if (bNewAsset) { CurrentFolderAsset=Folder; PlaybackRate=Folder.FPS>0?Folder.FPS:DefaultPlaybackRate; bPendingAutoFace=bAutoFace; }
  CommitFolderFrame(FrameIndex,NewPlacement);
+ if (bNewAsset) RefreshNeighborQueue();
  return true;
 }
 
@@ -242,13 +258,14 @@ void ASplatLabGameMode::Tick(float DeltaSeconds) {
  UpdateAutoFace();
  Playback.Advance(DeltaSeconds);
  if (!Renderer) return;
+ if (bSpeculativePending && !DrainNeighborPrefetch()) return;
  if (!IsFolderLoadPending()) {
   if (Playback.bPlaying && Renderer->CanBeginPrepare()) {
    const int32 Next=FSplatSequenceClock::Next(CurrentFrameIndex,CurrentFolderAsset.Frames.Num());
    FString Error;
    if (SubmitFolderFrame(CurrentFolderAsset,Next,Placement,false,Error)) bPendingPlayback=true;
    else { StopPlayback(); UE_LOG(LogTemp,Warning,TEXT("Playback stopped: %s"),*Error); }
-  }
+  } else if (!Playback.bPlaying) StartNeighborPrefetch();
   return;
  }
  // Optional GPU prewarm must run BEFORE the clock gate, while the old frame is active.
@@ -264,6 +281,7 @@ void ASplatLabGameMode::Tick(float DeltaSeconds) {
    CurrentFolderAsset=MoveTemp(PendingFolder);
    PlaybackRate=CurrentFolderAsset.FPS>0?CurrentFolderAsset.FPS:DefaultPlaybackRate;
    bPendingAutoFace=bAutoFace;
+   RefreshNeighborQueue();
   }
   CommitFolderFrame(PendingFrameIndex,NextPlacement);
   if (bPendingPlayback) Playback.Submitted();
@@ -283,6 +301,11 @@ void ASplatLabGameMode::Tick(float DeltaSeconds) {
 
 bool ASplatLabGameMode::CancelFolderLoad() {
  Playback.Stop();
+ if (DeferredFrameIndex!=INDEX_NONE) {
+  DeferredFrameIndex=INDEX_NONE; DeferredFolder=FSplatFolderAsset{};
+  if (Renderer) Renderer->CancelLoad();
+  return true;
+ }
  return IsFolderLoadPending() && Renderer && Renderer->CancelLoad();
 }
 
@@ -305,6 +328,7 @@ bool ASplatLabGameMode::CycleSiblingAsset(int32 Direction,FString& Error) {
  Error.Reset();
  if (IsFolderLoadPending()) { Error=TEXT("Asset preparation busy"); return false; }
  if (Direction!=1 && Direction!=-1) { Error=TEXT("Invalid direction"); return false; }
+ NeighborDirection=Direction;
  if (CurrentFolderAsset.Directory.IsEmpty()) { Error=TEXT("Open an asset folder first"); return false; }
  const FString Parent=FPaths::GetPath(CurrentFolderAsset.Directory);
  TArray<FString> Names;
@@ -336,6 +360,8 @@ bool ASplatLabGameMode::TogglePlayback(FString& Error) {
  if (!Playback.Start(PlaybackRate,CurrentFolderAsset.Frames.Num())) {
   Error=TEXT("Select a sequence with at least two frames"); return false;
  }
+ NeighborQueue.Reset();
+ if (bSpeculativePending) Renderer->CancelLoad();
  UE_LOG(LogTemp,Display,TEXT("Experimental sequence playback target %.2f FPS; actual GPU presentation not measured"),PlaybackRate);
  return true;
 }
@@ -369,4 +395,57 @@ void ASplatLabGameMode::UpdateAutoFace() {
  const FVector Direction=Center-Eye;
  if (!Direction.ContainsNaN() && !Direction.IsNearlyZero()) PC->SetControlRotation(Direction.Rotation());
  bPendingAutoFace=false;
+}
+
+void ASplatLabGameMode::RefreshNeighborQueue() {
+ NeighborQueue.Reset();
+ if (!bPrefetchNeighbors || !Renderer || !Renderer->CanPrepareAsync() || CacheBudgetBytes<=0) return;
+ const FString Parent=FPaths::GetPath(CurrentFolderAsset.Directory);
+ if (Parent.IsEmpty()) return;
+ TArray<FString> Names;
+ IFileManager::Get().FindFiles(Names,*FPaths::Combine(Parent,TEXT("*")),false,true);
+ Names.RemoveAll([](const FString& N){return N.StartsWith(TEXT("."));});
+ Names.Sort([](const FString& A,const FString& B){return USplatFolderAssetLibrary::NaturalLess(A,B);});
+ const FString Current=FPaths::GetCleanFilename(CurrentFolderAsset.Directory);
+ const int32 Index=Names.IndexOfByPredicate([&](const FString& N){return N.Equals(Current,ESearchCase::IgnoreCase);});
+ for (int32 I:FSplatPrefetchPolicy::Neighbors(Index,Names.Num(),NeighborDirection,16)) {
+  FSplatFolderAsset Asset; FString Error;
+  if (!USplatFolderAssetLibrary::InspectAsset(FPaths::Combine(Parent,Names[I]),Asset,Error)) continue;
+  if (Asset.Frames.IsEmpty() || Renderer->IsPreparedCached(Asset.Frames[0])) continue;
+  FSplatLoadRequest R;
+  R.AbsolutePath=Asset.Frames[0]; R.UniformSourceScale=Asset.SourceScale;
+  NeighborQueue.Add(MoveTemp(R));
+  if (NeighborQueue.Num()>=2) break;
+ }
+}
+void ASplatLabGameMode::StartNeighborPrefetch() {
+ if (!bPrefetchNeighbors || bSpeculativePending || IsFolderLoadPending() || !Renderer ||
+     !Renderer->CanBeginPrepare() || Playback.bPlaying) return;
+ while (!NeighborQueue.IsEmpty()) {
+  const auto R=NeighborQueue[0]; NeighborQueue.RemoveAt(0);
+  if (Renderer->IsPreparedCached(R.AbsolutePath)) continue;
+  FString Error;
+  if (Renderer->BeginPrepare(R,Error)) {
+   bSpeculativePending=true; SpeculativePath=R.AbsolutePath;
+   return;
+  }
+ }
+}
+bool ASplatLabGameMode::DrainNeighborPrefetch() {
+ FString Error;
+ const EPreparedPoll Result=Renderer->PollPrepared(FTransform::Identity,Error,true);
+ if (Result==EPreparedPoll::Pending) return false;
+ bSpeculativePending=false; SpeculativePath.Reset();
+ if (DeferredFrameIndex!=INDEX_NONE) {
+  FSplatFolderAsset Folder=MoveTemp(DeferredFolder);
+  const int32 Frame=DeferredFrameIndex;
+  DeferredFrameIndex=INDEX_NONE;
+  DeferredFolder=FSplatFolderAsset{};
+  if (!SubmitFolderFrame(Folder,Frame,DeferredPlacement,bDeferredNewAsset,Error)) {
+   UE_LOG(LogTemp,Warning,TEXT("Deferred foreground request failed: %s"),*Error);
+   if (auto* C=Cast<ASplatLibraryController>(GetWorld()->GetFirstPlayerController())) C->ReportFolderLoadResult(Error);
+  }
+  return false; // poll any newly started foreground job on the next tick
+ }
+ return true;
 }
