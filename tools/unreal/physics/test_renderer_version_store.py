@@ -65,7 +65,10 @@ class RendererVersionStoreTests(unittest.TestCase):
         a = self.build("a")
         with self.assertRaises(ValueError):
             self.add("a",a,features=["gpu_prewarm"])
-        self.add("a",a)
+        with self.assertRaises(ValueError):
+            self.add("a",a,features=["prepared_disk_cache"])
+        entry=self.add("a",a,features=["async_ply","prepared_disk_cache"])
+        self.assertIn("prepared_disk_cache",entry["declared_features"])
         with self.assertRaises(ValueError):
             self.add("other",a)
         with self.assertRaises(ValueError):

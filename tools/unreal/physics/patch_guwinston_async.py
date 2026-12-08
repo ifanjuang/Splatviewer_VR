@@ -189,6 +189,35 @@ TSharedPtr<FGaussianSplatCompressedData> UGaussianSplatAsset::PrepareLabPly(cons
         Header.BytesPerVertex=LabStride;
     }
     // Validate required properties""")
+    # Optional exact-content gate for the persistent render-only cache.
+    # Hash the very bytes the bounded PLY parser consumes (not a second open).
+    h=replace_once(h,b"#define SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION 1",
+        b"#define SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION 1\n#define SPLATVIEWER_GUWINSTON_SOURCE_DIGEST 1")
+    if with_mapping:
+        h=replace_once(h,b"PrepareLabPly(const FString& FilePath, TArray<int32>* PackedToSource=nullptr);",
+            b"PrepareLabPly(const FString& FilePath, TArray<int32>* PackedToSource=nullptr, const FString* ExpectedSourceDigest=nullptr);")
+        c=replace_once(c,b"PrepareLabPly(const FString& FilePath, TArray<int32>* PackedToSource)",
+            b"PrepareLabPly(const FString& FilePath, TArray<int32>* PackedToSource, const FString* ExpectedSourceDigest)")
+    else:
+        h=replace_once(h,b"PrepareLabPly(const FString& FilePath);",
+            b"PrepareLabPly(const FString& FilePath, const FString* ExpectedSourceDigest=nullptr);")
+        c=replace_once(c,b"PrepareLabPly(const FString& FilePath)",
+            b"PrepareLabPly(const FString& FilePath, const FString* ExpectedSourceDigest)")
+    c=replace_once(c,b"FGaussianSplatPlyLoader::Load(FilePath,*Data,true)",
+        b"FGaussianSplatPlyLoader::Load(FilePath,*Data,true,ExpectedSourceDigest)")
+    lh=replace_once(lh,b"bool bLabBounded=false);",
+        b"bool bLabBounded=false, const FString* ExpectedSourceDigest=nullptr);")
+    l=replace_once(l,b"bool bLabBounded)",b"bool bLabBounded, const FString* ExpectedSourceDigest)")
+    l=replace_once(l,b'#include "Serialization/Archive.h"',
+        b'#include "Serialization/Archive.h"\n#include "Hash/Blake3.h"')
+    l=replace_once(l,b"    int64 LabEnd=0;",
+        b"""    if (ExpectedSourceDigest)
+    {
+        if (!bLabBounded || FileData.Num()<=0 || FileData.Num()>512ll*1024*1024) return false;
+        const FString Digest=LexToString(FBlake3::HashBuffer(FileData.GetData(),uint64(FileData.Num())));
+        if (!Digest.Equals(*ExpectedSourceDigest,ESearchCase::IgnoreCase)) return false;
+    }
+    int64 LabEnd=0;""")
     return dict(zip((HEADER,ASSET,LOADER_H,LOADER),(h,c,lh,l)))
 
 

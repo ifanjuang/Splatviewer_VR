@@ -9,13 +9,24 @@
 #include "HAL/PlatformTime.h"
 #include "SapiensPhysicsRuntimeAsset.h"
 #include "Async/Async.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "Misc/EngineVersion.h"
+#include "HAL/PlatformProcess.h"
 #if SPLATVIEWER_WITH_GUWINSTON
 #include "GaussianSplatActor.h"
 #include "GaussianSplatAsset.h"
+#if PLATFORM_WINDOWS && defined(SPLATVIEWER_GUWINSTON_SOURCE_DIGEST)
+#include "GuwinstonPreparedDiskCodec.h"
+#define SPLATVIEWER_HAS_DISK_CACHE 1
+#endif
 #if __has_include("GaussianSplatLabGpuCache.h")
 #include "GaussianSplatLabGpuCache.h"
 #define SPLATVIEWER_HAS_GPU_WARM 1
 #endif
+#endif
+#ifndef SPLATVIEWER_HAS_DISK_CACHE
+#define SPLATVIEWER_HAS_DISK_CACHE 0
 #endif
 #ifndef SPLATVIEWER_HAS_GPU_WARM
 #define SPLATVIEWER_HAS_GPU_WARM 0
@@ -289,10 +300,54 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
  if (AsyncState->CachedReady) return true;
  // Dedicated worker (upstream uses ParallelFor). No UObject, renderer
  // pointer, actor, world or callback captured across the thread boundary.
- AsyncState->Future=Async(EAsyncExecution::Thread,[Path,Size,Stamp]() {
+ int64 DiskBudget=0;
+ FString DiskRoot;
+#if SPLATVIEWER_HAS_DISK_CACHE
+ int32 DiskMiB=0;
+ if (!Request.bSpeculative && FParse::Value(FCommandLine::Get(),TEXT("PlyDiskCacheMiB="),DiskMiB)) {
+  DiskBudget=int64(FMath::Clamp(DiskMiB,0,32768))*1024*1024;
+  // Bump this namespace for every incompatible parser/quantizer/codec change.
+  FString CacheBase=FPaths::Combine(FPlatformProcess::UserSettingsDir(),TEXT("Splatviewer/SplatPreparedCache"));
+  FString Override;
+  if (FParse::Value(FCommandLine::Get(),TEXT("PlyDiskCacheDir="),Override) && !Override.IsEmpty() && !FPaths::IsRelative(Override))
+   CacheBase=Override;
+  const auto& Engine=FEngineVersion::Current();
+  const FString Namespace=FString::Printf(TEXT("guwinston-40e453e8bd6f058690e250c6d154237f80a5ed2b-v1-blake3-win64-ue%u.%u.%u-cl%u"),
+   uint32(Engine.GetMajor()),uint32(Engine.GetMinor()),uint32(Engine.GetPatch()),Engine.GetChangelist());
+  DiskRoot=FPaths::ConvertRelativePathToFull(FPaths::Combine(CacheBase,Namespace));
+ }
+#endif
+ AsyncState->Future=Async(EAsyncExecution::Thread,[Path,Size,Stamp,DiskRoot,DiskBudget]() {
   if (Size!=IFileManager::Get().FileSize(*Path) || Stamp!=IFileManager::Get().GetTimeStamp(*Path))
    return TSharedPtr<FGaussianSplatCompressedData>();
-  auto Packed=UGaussianSplatAsset::PrepareLabPly(Path);
+  TSharedPtr<FGaussianSplatCompressedData> Packed;
+#if SPLATVIEWER_HAS_DISK_CACHE
+  if (DiskBudget>0) {
+   const FString Key=FSplatPreparedDiskCache::SourceKey(Path,Size);
+   if (FSplatPreparedDiskCache::ValidKey(Key)) {
+    TArray<uint8> Blob;
+    if (FSplatPreparedDiskCache::Load(DiskRoot,Key,DiskBudget,Blob))
+     Packed=FGuwinstonPreparedDiskCodec::Decode(Blob);
+    Blob.Empty();
+    if (Packed) UE_LOG(LogTemp,Verbose,TEXT("Prepared SSD cache hit"));
+    else {
+#if defined(SPLATVIEWER_GUWINSTON_BINDING_MAPPING)
+     Packed=UGaussianSplatAsset::PrepareLabPly(Path,nullptr,&Key);
+#else
+     Packed=UGaussianSplatAsset::PrepareLabPly(Path,&Key);
+#endif
+     // The loader verifies Key on the exact byte buffer before compression.
+     if (Packed && Size==IFileManager::Get().FileSize(*Path) &&
+         Stamp==IFileManager::Get().GetTimeStamp(*Path) &&
+         FGuwinstonPreparedDiskCodec::Encode(*Packed,Blob)) {
+      if (FSplatPreparedDiskCache::Store(DiskRoot,Key,DiskBudget,Blob))
+       UE_LOG(LogTemp,Verbose,TEXT("Prepared SSD cache stored"));
+     }
+    }
+   } else Packed=UGaussianSplatAsset::PrepareLabPly(Path);
+  } else
+#endif
+  Packed=UGaussianSplatAsset::PrepareLabPly(Path);
   if (Size!=IFileManager::Get().FileSize(*Path) || Stamp!=IFileManager::Get().GetTimeStamp(*Path))
    Packed.Reset();
   return Packed;
