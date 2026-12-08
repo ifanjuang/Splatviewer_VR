@@ -1,14 +1,13 @@
 #pragma once
-#include "ISplatRenderer.h"
+#include "ISplatStreamingRenderer.h"
 #include "RenderCommandFence.h"
 #include "GaussianSurfaceBindings.h"
 class UWorld;
 class AActor;
 class UGaussianSplatAsset;
 struct FGuwinstonAsyncState;
-enum class EPreparedPoll : uint8 { Pending, Discarded, Failed, Submitted };
 // Qualification adapter; synchronous upstream import, no cancellation.
-class FGuwinstonRenderer final : public ISplatRenderer {
+class FGuwinstonRenderer final : public ISplatStreamingRenderer {
 public:
  explicit FGuwinstonRenderer(UWorld* InWorld);
  ~FGuwinstonRenderer() override;
@@ -17,15 +16,16 @@ public:
  bool SupportsFile(const FString& AbsolutePath) const override;
  bool BeginLoad(const FSplatLoadRequest& Request) override;
  bool CancelLoad() override;
- bool CanPrepareAsync() const;
- bool CanBeginPrepare() const;
- int64 GetPreparedCacheBytes() const;
- void SetPreparedCacheBudget(int64 Bytes);
- bool BeginPrepare(const FSplatLoadRequest& Request,FString& Error);
- void WarmPendingGpu();
- EPreparedPoll PollPrepared(const FTransform& Placement,FString& Error);
+ bool CanPrepareAsync() const override;
+ bool CanBeginPrepare() const override;
+ int64 GetPreparedCacheBytes() const override;
+ void SetPreparedCacheBudget(int64 Bytes) override;
+ bool BeginPrepare(const FSplatLoadRequest& Request,FString& Error) override;
+ void WarmPendingGpu() override;
+ EPreparedPoll PollPrepared(const FTransform& Placement,FString& Error,bool bCacheOnly=false) override;
+ bool IsPreparedCached(const FString& AbsolutePath) override;
  bool SetPlacement(const FTransform& Placement) override;
- bool GetActiveCenter(FVector& Center) const;
+ bool GetActiveCenter(FVector& Center) const override;
  void Unload() override;
  FSplatRendererStatus GetStatus() const override;
  void Shutdown() override;

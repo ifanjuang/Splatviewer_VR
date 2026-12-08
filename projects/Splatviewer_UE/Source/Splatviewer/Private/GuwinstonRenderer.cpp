@@ -75,6 +75,13 @@ struct FGuwinstonAsyncState {
   Cache.Add(FEntry{Path,Size,Stamp,Payload,Bytes});
   CacheBytes+=Bytes;
  }
+ bool TryRememberSpeculative(const FString& Path,int64 Size,FDateTime Stamp,const FPayload& Payload,int64 Limit) {
+  if (Find(Path,Size,Stamp)) return true;
+  const int64 Bytes=PayloadBytes(*Payload);
+  if (Bytes<=0 || Bytes>Limit-CacheBytes || Cache.Num()>=64) return false;
+  Remember(Path,Size,Stamp,Payload,Limit);
+  return true;
+ }
  void Clear() { Cache.Reset(); CacheBytes=0; CachedReady.Reset(); bDecodeFailed=false; bWarmAttempted=false;
 #if SPLATVIEWER_HAS_GPU_WARM
   WarmTicket.Reset();
@@ -331,7 +338,7 @@ void FGuwinstonRenderer::WarmPendingGpu() {
 #endif
 }
 
-EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FString& Error) {
+EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FString& Error,bool bCacheOnly) {
  check(IsInGameThread());
  Error.Reset();
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
@@ -371,7 +378,15 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
      AsyncState->RequestStamp!=IFileManager::Get().GetTimeStamp(*Request.AbsolutePath)) {
   Error=TEXT("Source changed before publication"); return EPreparedPoll::Failed;
  }
- AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,AsyncState->EffectiveBudget());
+ const int64 Limit=AsyncState->EffectiveBudget();
+ if (bCacheOnly) {
+  // Speculation may use spare capacity, but must not evict demand entries.
+  if (AsyncState->TryRememberSpeculative(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,Limit))
+   return EPreparedPoll::Cached;
+  Error=TEXT("Speculative payload exceeds spare cache budget");
+  return EPreparedPoll::Failed;
+ }
+ AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,Limit);
  auto* A=World->SpawnActor<AGaussianSplatActor>();
  if (!A) { Error=TEXT("Actor creation failed"); return EPreparedPoll::Failed; }
  auto* Asset=NewObject<UGaussianSplatAsset>(A,NAME_None,RF_Transient);
@@ -403,6 +418,15 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
 #endif
 }
 
+bool FGuwinstonRenderer::IsPreparedCached(const FString& Path) {
+ check(IsInGameThread());
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ const int64 Size=IFileManager::Get().FileSize(*Path);
+ return Size>0 && AsyncState->Find(Path,Size,IFileManager::Get().GetTimeStamp(*Path)).IsValid();
+#else
+ return false;
+#endif
+}
 void FGuwinstonRenderer::Shutdown() {
  check(IsInGameThread());
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
@@ -433,6 +457,11 @@ bool FPreparedPayloadCacheTest::RunTest(const FString& Parameters) {
  S.Remember(TEXT("c"),1,Stamp,P,2*Bytes);
  TestFalse(TEXT("Evict least recently used"),S.Find(TEXT("b"),1,Stamp).IsValid());
  TestEqual(TEXT("Two cache entries charged"),S.CacheBytes,2*Bytes);
+ TestFalse(TEXT("Speculation cannot evict demand entries"),S.TryRememberSpeculative(TEXT("d"),1,Stamp,P,2*Bytes));
+ TestEqual(TEXT("Demand budget unchanged"),S.CacheBytes,2*Bytes);
+ TestTrue(TEXT("Demand entries remain"),S.Find(TEXT("a"),1,Stamp).IsValid() && S.Find(TEXT("c"),1,Stamp).IsValid());
+ TestTrue(TEXT("Spare budget admits speculation"),S.TryRememberSpeculative(TEXT("d"),1,Stamp,P,3*Bytes));
+ TestEqual(TEXT("Speculative bytes charged"),S.CacheBytes,3*Bytes);
  TestFalse(TEXT("Source revision invalidates cache"),S.Find(TEXT("a"),2,Stamp).IsValid());
  S.Remember(TEXT("oversize"),1,Stamp,P,Bytes-1);
  TestEqual(TEXT("No over-budget entry"),S.CacheBytes,int64(0));

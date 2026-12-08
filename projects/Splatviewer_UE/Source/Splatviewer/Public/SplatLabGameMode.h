@@ -3,9 +3,10 @@
 #include "GameFramework/GameModeBase.h"
 #include "SplatFolderAsset.h"
 #include "SplatSequenceClock.h"
+#include "ISplatStreamingRenderer.h"
 #include "SplatLabGameMode.generated.h"
 
-class FGuwinstonRenderer;
+class ISplatStreamingRenderer;
 class AHumanAssetAppearanceActor;
 UCLASS()
 class SPLATVIEWER_API ASplatLabGameMode : public AGameModeBase {
@@ -29,7 +30,7 @@ public:
  UFUNCTION(BlueprintPure, Category="Splatviewer|Playback") bool IsPlaying() const { return Playback.bPlaying; }
  UFUNCTION(BlueprintPure, Category="Splatviewer|Playback") double GetPlaybackFPS() const { return PlaybackRate; }
  int64 GetPreparedCacheBytes() const;
- bool IsFolderLoadPending() const { return PendingFrameIndex!=INDEX_NONE; }
+ bool IsFolderLoadPending() const { return PendingFrameIndex!=INDEX_NONE || DeferredFrameIndex!=INDEX_NONE; }
  UFUNCTION(BlueprintCallable, Category="Splatviewer|Library") bool CancelFolderLoad();
  UFUNCTION(BlueprintPure, Category="Splatviewer|Library")
  FSplatFolderAsset GetCurrentFolderAsset() const { return CurrentFolderAsset; }
@@ -40,6 +41,18 @@ private:
  bool SubmitFolderFrame(const FSplatFolderAsset& Folder,int32 FrameIndex,const FTransform& NewPlacement,bool bNewAsset,FString& Error);
  void CommitFolderFrame(int32 FrameIndex,const FTransform& NewPlacement);
  void UpdateAutoFace();
+ void RefreshNeighborQueue();
+ void StartNeighborPrefetch();
+ bool DrainNeighborPrefetch();
+ bool bPrefetchNeighbors=false;
+ bool bSpeculativePending=false;
+ FString SpeculativePath;
+ TArray<FSplatLoadRequest> NeighborQueue;
+ int32 NeighborDirection=1;
+ FSplatFolderAsset DeferredFolder;
+ FTransform DeferredPlacement=FTransform::Identity;
+ int32 DeferredFrameIndex=INDEX_NONE;
+ bool bDeferredNewAsset=false;
  bool bAutoFace=true;
  bool bPendingAutoFace=false;
  FSplatSequenceClock Playback;
@@ -56,7 +69,7 @@ private:
  int32 CurrentFrameIndex=INDEX_NONE;
  FTransform Placement=FTransform::Identity;
  bool bPlacementAvailable=false;
- TUniquePtr<FGuwinstonRenderer> Renderer;
+ TUniquePtr<ISplatStreamingRenderer> Renderer;
 
  UPROPERTY(Transient)
  TObjectPtr<AHumanAssetAppearanceActor> AppearanceActor=nullptr;
