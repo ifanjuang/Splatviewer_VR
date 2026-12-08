@@ -5,7 +5,7 @@
 #include "SplatSequenceClock.h"
 #include "SplatLabGameMode.generated.h"
 
-class FGuwinstonRenderer;
+class ISplatStreamingRenderer;
 class AHumanAssetAppearanceActor;
 UCLASS()
 class SPLATVIEWER_API ASplatLabGameMode : public AGameModeBase {
@@ -56,7 +56,7 @@ private:
  int32 CurrentFrameIndex=INDEX_NONE;
  FTransform Placement=FTransform::Identity;
  bool bPlacementAvailable=false;
- TUniquePtr<FGuwinstonRenderer> Renderer;
+ TUniquePtr<ISplatStreamingRenderer> Renderer;
 
  UPROPERTY(Transient)
  TObjectPtr<AHumanAssetAppearanceActor> AppearanceActor=nullptr;
