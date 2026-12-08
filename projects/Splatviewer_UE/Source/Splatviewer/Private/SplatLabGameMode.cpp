@@ -413,7 +413,7 @@ void ASplatLabGameMode::RefreshNeighborQueue() {
   if (!USplatFolderAssetLibrary::InspectAsset(FPaths::Combine(Parent,Names[I]),Asset,Error)) continue;
   if (Asset.Frames.IsEmpty() || Renderer->IsPreparedCached(Asset.Frames[0])) continue;
   FSplatLoadRequest R;
-  R.AbsolutePath=Asset.Frames[0]; R.UniformSourceScale=Asset.SourceScale;
+  R.AbsolutePath=Asset.Frames[0]; R.UniformSourceScale=Asset.SourceScale; R.bSpeculative=true;
   NeighborQueue.Add(MoveTemp(R));
   if (NeighborQueue.Num()>=2) break;
  }

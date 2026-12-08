@@ -31,6 +31,8 @@ struct FSplatLoadRequest {
  FTransform Placement = FTransform::Identity;
  // Optional experimental CPU binding validation, not a request to enable GPU deformation.
  FString BindingPhysicsPath;
+ // Speculative preparation must not populate or evict the persistent disk cache.
+ bool bSpeculative=false;
 };
 struct FSplatRendererStatus {
  ESplatLoadState State = ESplatLoadState::Idle;
