@@ -331,7 +331,7 @@ void FGuwinstonRenderer::WarmPendingGpu() {
 #endif
 }
 
-EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FString& Error) {
+EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FString& Error,bool bCacheOnly) {
  check(IsInGameThread());
  Error.Reset();
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
@@ -371,7 +371,20 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
      AsyncState->RequestStamp!=IFileManager::Get().GetTimeStamp(*Request.AbsolutePath)) {
   Error=TEXT("Source changed before publication"); return EPreparedPoll::Failed;
  }
- AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,AsyncState->EffectiveBudget());
+ const int64 Limit=AsyncState->EffectiveBudget();
+ if (bCacheOnly) {
+  // Speculation may use spare capacity, but must not evict demand entries.
+  const int64 Bytes=FGuwinstonAsyncState::PayloadBytes(*Packed);
+  if (AsyncState->Find(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp))
+   return EPreparedPoll::Cached;
+  if (Bytes<=0 || Bytes>Limit-AsyncState->CacheBytes || AsyncState->Cache.Num()>=64) {
+   Error=TEXT("Speculative payload exceeds spare cache budget");
+   return EPreparedPoll::Failed;
+  }
+  AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,Limit);
+  return EPreparedPoll::Cached;
+ }
+ AsyncState->Remember(Request.AbsolutePath,AsyncState->RequestSize,AsyncState->RequestStamp,Packed,Limit);
  auto* A=World->SpawnActor<AGaussianSplatActor>();
  if (!A) { Error=TEXT("Actor creation failed"); return EPreparedPoll::Failed; }
  auto* Asset=NewObject<UGaussianSplatAsset>(A,NAME_None,RF_Transient);
@@ -403,6 +416,15 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
 #endif
 }
 
+bool FGuwinstonRenderer::IsPreparedCached(const FString& Path) {
+ check(IsInGameThread());
+#if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
+ const int64 Size=IFileManager::Get().FileSize(*Path);
+ return Size>0 && AsyncState->Find(Path,Size,IFileManager::Get().GetTimeStamp(*Path)).IsValid();
+#else
+ return false;
+#endif
+}
 void FGuwinstonRenderer::Shutdown() {
  check(IsInGameThread());
 #if SPLATVIEWER_WITH_GUWINSTON && defined(SPLATVIEWER_GUWINSTON_ASYNC_PREPARATION)
