@@ -19,7 +19,7 @@ MAX_FILES = 20000
 MAX_FILE_BYTES = 16 * 1024**3
 HEX = re.compile(r"[0-9a-f]{40}\Z")
 IDENT = re.compile(r"[a-z0-9][a-z0-9_.-]{0,95}\Z")
-FEATURES = {"async_ply", "gpu_static_cache", "gpu_prewarm", "binding_mapping", "radix_bridge"}
+FEATURES = {"async_ply", "gpu_static_cache", "gpu_prewarm", "binding_mapping", "radix_bridge", "prepared_disk_cache"}
 RENDERERS = {"guwinston", "opensplat4d", "nanogs", "epic"}
 
 
@@ -113,6 +113,8 @@ def register(data, build_id, root, executable, *, renderer, upstream, viewer, en
     features = sorted(set(features))
     if not set(features) <= FEATURES:
         raise ValueError("Unknown feature")
+    if "prepared_disk_cache" in features and "async_ply" not in features:
+        raise ValueError("Prepared disk cache requires async preparation")
     if "gpu_static_cache" in features and "async_ply" not in features:
         raise ValueError("Static cache requires async preparation")
     if "gpu_prewarm" in features and "gpu_static_cache" not in features:

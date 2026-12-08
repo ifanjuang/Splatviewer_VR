@@ -7,6 +7,10 @@ bool FSplatDiskCacheTest::RunTest(const FString& Parameters) {
  const FString Root=FPaths::Combine(FPaths::ProjectSavedDir(),TEXT("SplatCacheTest-")+FGuid::NewGuid().ToString(EGuidFormats::Digits));
  const TArray<uint8> A={1,2,3},B={4,5,6};
  const FString KeyA=FSplatPreparedDiskCache::Digest(A),KeyB=FSplatPreparedDiskCache::Digest(B);
+ const TArray<uint8> ABC={97,98,99};
+ TestEqual(TEXT("BLAKE3 known-answer abc"),FSplatPreparedDiskCache::Digest(ABC),
+  FString(TEXT("6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85")));
+
  TArray<uint8> Out;
  const int64 Budget=FSplatPreparedDiskCache::HeaderBytes+3;
  TestTrue(TEXT("Write first entry"),FSplatPreparedDiskCache::Store(Root,KeyA,Budget,A));
@@ -22,6 +26,14 @@ bool FSplatDiskCacheTest::RunTest(const FString& Parameters) {
  if (W) { uint8 Bad=0; W->Serialize(&Bad,1); W->Close(); W.Reset(); }
  TestFalse(TEXT("Reject truncated entry"),FSplatPreparedDiskCache::Load(Root,KeyB,Budget,Out));
  TestTrue(TEXT("Regenerate corrupt entry"),FSplatPreparedDiskCache::Store(Root,KeyB,Budget,B));
+ // Same length, deliberately corrupt the payload without changing the header.
+ TUniquePtr<FArchive> RW(FM.CreateFileWriter(*File,FILEWRITE_Append));
+ if (RW) {
+  RW->Seek(FSplatPreparedDiskCache::HeaderBytes);
+  uint8 Bad=9;
+  RW->Serialize(&Bad,1); RW->Close(); RW.Reset();
+ }
+ TestFalse(TEXT("Reject altered entry"),FSplatPreparedDiskCache::Load(Root,KeyB,Budget,Out));
  FM.DeleteDirectory(*Root,false,true);
  return true;
 }

@@ -306,7 +306,7 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
   DiskBudget=int64(FMath::Clamp(DiskMiB,0,32768))*1024*1024;
   // Bump this namespace for every incompatible parser/quantizer/codec change.
   DiskRoot=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),
-   TEXT("SplatPreparedCache/guwinston-40e453e8bd6f058690e250c6d154237f80a5ed2b-v1-win64")));
+   TEXT("SplatPreparedCache/guwinston-40e453e8bd6f058690e250c6d154237f80a5ed2b-v1-blake3-win64")));
  }
 #endif
  AsyncState->Future=Async(EAsyncExecution::Thread,[Path,Size,Stamp,DiskRoot,DiskBudget]() {

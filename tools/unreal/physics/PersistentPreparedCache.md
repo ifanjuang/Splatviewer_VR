@@ -7,8 +7,8 @@ namespace, not beside the source PLY. Rebuild the patched renderer via the
 existing preparation script; older patched builds safely omit the feature.
 
 RAM hits remain first. On a foreground RAM miss, the dedicated preparation
-worker hashes the full bounded source, looks up a content-addressed prepared
-blob, verifies the embedded source key and SHA-256 of the payload, and
+worker hashes the full bounded source in 1 MiB blocks, looks up a content-addressed prepared
+blob, verifies the embedded source key and BLAKE3-256 of the payload, and
 decodes the pinned quantized streams with exact layout/count checks before
 publication. On miss, the parser validates the same source digest on the
 exact byte buffer it consumes; the existing size/time revision checks remain.
@@ -32,6 +32,7 @@ file and final rename. LRU uses cache-file modification time. The budget
 applies to final entries on successful admission; a temporary file can exceed
 it by one entry. Cross-process quotas, crash orphan cleanup, current-engine
 ABI verification and stronger publisher authentication are not implemented.
+Uses UE Core FBlake3 rather than the platform SHA-256 fallback, which is not guaranteed on Win64. The build registry and physics sidecar SHA-256 contracts are unchanged.
 No cache file is authoritative; corrupted or missing entries fall back to PLY.
 Avoid concurrent viewer processes sharing this namespace until qualified.
 RAM cache still uses path/size/timestamp; do not edit assets in place during

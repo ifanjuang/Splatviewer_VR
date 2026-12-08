@@ -2,7 +2,7 @@
 #include "CoreMinimal.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMemory.h"
-#include "HAL/PlatformMisc.h"
+#include "Hash/Blake3.h"
 #include "Misc/Guid.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeLock.h"
@@ -20,22 +20,29 @@ struct FSplatPreparedDiskCache {
   return true;
  }
  static FString Digest(const TArray<uint8>& Data) {
-  FSHA256Signature Hash{};
-  if (Data.IsEmpty() || !FPlatformMisc::GetSHA256Signature(Data.GetData(),uint32(Data.Num()),Hash)) return FString();
-  return Hash.ToString().ToLower();
+  if (Data.IsEmpty()) return FString();
+  return LexToString(FBlake3::HashBuffer(Data.GetData(),uint64(Data.Num()))).ToLower();
  }
  static bool MemoryAllows(int64 Bytes) {
   return Bytes>0 && uint64(Bytes)<=FPlatformMemory::GetStats().AvailablePhysical/8;
  }
  static FString SourceKey(const FString& Path,int64 ExpectedSize) {
-  if (ExpectedSize<=0 || ExpectedSize>MaxSource || !MemoryAllows(ExpectedSize)) return FString();
+  if (ExpectedSize<=0 || ExpectedSize>MaxSource || !MemoryAllows(1024*1024)) return FString();
   TUniquePtr<FArchive> R(IFileManager::Get().CreateFileReader(*Path));
   if (!R || R->TotalSize()!=ExpectedSize) return FString();
   TArray<uint8> Bytes;
-  Bytes.SetNumUninitialized(int32(ExpectedSize));
-  R->Serialize(Bytes.GetData(),ExpectedSize);
-  if (R->IsError() || R->Tell()!=ExpectedSize) return FString();
-  return Digest(Bytes);
+  Bytes.SetNumUninitialized(1024*1024);
+  FBlake3 Hash;
+  int64 Remaining=ExpectedSize;
+  while (Remaining>0) {
+   const int64 Count=FMath::Min<int64>(Remaining,Bytes.Num());
+   R->Serialize(Bytes.GetData(),Count);
+   if (R->IsError()) return FString();
+   Hash.Update(Bytes.GetData(),uint64(Count));
+   Remaining-=Count;
+  }
+  if (R->Tell()!=ExpectedSize) return FString();
+  return LexToString(Hash.Finalize()).ToLower();
  }
  static FCriticalSection& Mutex() { static FCriticalSection Lock; return Lock; }
  static FString EntryPath(const FString& Root,const FString& Key) { return FPaths::Combine(Root,Key+TEXT(".spc")); }
