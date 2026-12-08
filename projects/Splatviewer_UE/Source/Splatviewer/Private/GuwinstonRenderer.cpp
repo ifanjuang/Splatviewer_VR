@@ -6,6 +6,7 @@
 #include "HAL/FileManager.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformMemory.h"
+#include "HAL/PlatformTime.h"
 #include "SapiensPhysicsRuntimeAsset.h"
 #include "Async/Async.h"
 #if SPLATVIEWER_WITH_GUWINSTON
@@ -37,6 +38,10 @@ struct FGuwinstonAsyncState {
  int64 RequestSize=-1;
  FDateTime RequestStamp;
  bool bDecodeFailed=false,bWarmAttempted=false;
+#if SPLATVIEWER_HAS_GPU_WARM
+ FLabGpuWarmTicket WarmTicket;
+ double WarmStartSeconds=0.;
+#endif
  bool IsPending() const { return Future.IsValid() || CachedReady.IsValid() || bDecodeFailed; }
  static int64 PayloadBytes(const FGaussianSplatCompressedData& P) {
   return sizeof(P)+P.PackedPositions.GetAllocatedSize()+P.PackedColors.GetAllocatedSize()+
@@ -70,7 +75,11 @@ struct FGuwinstonAsyncState {
   Cache.Add(FEntry{Path,Size,Stamp,Payload,Bytes});
   CacheBytes+=Bytes;
  }
- void Clear() { Cache.Reset(); CacheBytes=0; CachedReady.Reset(); bDecodeFailed=false; bWarmAttempted=false; }
+ void Clear() { Cache.Reset(); CacheBytes=0; CachedReady.Reset(); bDecodeFailed=false; bWarmAttempted=false;
+#if SPLATVIEWER_HAS_GPU_WARM
+  WarmTicket.Reset();
+#endif
+ }
  FSplatLoadRequest Request;
  bool bDiscard=false;
 #endif
@@ -260,6 +269,9 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
  AsyncState->bDiscard=false;
  AsyncState->bDecodeFailed=false;
  AsyncState->bWarmAttempted=false;
+#if SPLATVIEWER_HAS_GPU_WARM
+ AsyncState->WarmTicket.Reset();
+#endif
  const FString Path=Request.AbsolutePath;
  const int64 Size=IFileManager::Get().FileSize(*Path);
  const FDateTime Stamp=IFileManager::Get().GetTimeStamp(*Path);
@@ -310,7 +322,12 @@ void FGuwinstonRenderer::WarmPendingGpu() {
      AsyncState->RequestStamp!=IFileManager::Get().GetTimeStamp(*Path)) {
   Packed.Reset(); AsyncState->bDecodeFailed=true; return;
  }
- if (QueueGaussianSplatLabGpuWarm(Packed)) WarmFence.BeginFence();
+ auto Ticket=MakeShared<FGaussianSplatLabWarmTicket,ESPMode::ThreadSafe>();
+ if (QueueGaussianSplatLabGpuWarm(Packed,Ticket)) {
+  AsyncState->WarmTicket=Ticket;
+  AsyncState->WarmStartSeconds=FPlatformTime::Seconds();
+  WarmFence.BeginFence();
+ }
 #endif
 }
 
@@ -321,6 +338,22 @@ EPreparedPoll FGuwinstonRenderer::PollPrepared(const FTransform& Placement,FStri
  if (!AsyncState->IsPending()) { Error=TEXT("No preparation pending"); return EPreparedPoll::Failed; }
  if (AsyncState->Future.IsValid() && !AsyncState->Future.IsReady()) return EPreparedPoll::Pending;
  if (!WarmFence.IsFenceComplete()) return EPreparedPoll::Pending;
+#if SPLATVIEWER_HAS_GPU_WARM
+ if (AsyncState->WarmTicket && !AsyncState->bDiscard) {
+  const auto State=AsyncState->WarmTicket->State.Load();
+  if (State==ELabGpuWarmState::Pending) {
+   if (FPlatformTime::Seconds()-AsyncState->WarmStartSeconds<2.) return EPreparedPoll::Pending;
+   AsyncState->WarmTicket.Reset();
+   AsyncState->CachedReady.Reset();
+   AsyncState->bDecodeFailed=false;
+   Error=TEXT("GPU upload acknowledgement timed out; previous frame retained");
+   return EPreparedPoll::Failed;
+  }
+  if (State==ELabGpuWarmState::Rejected)
+   UE_LOG(LogTemp,Verbose,TEXT("Static GPU prewarm rejected; ordinary submission path"));
+ }
+ AsyncState->WarmTicket.Reset(); // cancel/discard does not wait on GPU
+#endif
  if (!AsyncState->bDiscard && !SubmissionFence.IsFenceComplete()) return EPreparedPoll::Pending;
  AsyncState->bDecodeFailed=false;
  auto Packed=MoveTemp(AsyncState->CachedReady);
