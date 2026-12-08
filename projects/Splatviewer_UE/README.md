@@ -351,3 +351,24 @@ Design references (concepts only, no code copied):
 - Babylon.js GaussianSplattingStream: keep coarse parent visible until a
   finer representation is resident. A common stereo exact-cover cut is
   still required in this project.
+
+
+## Experimental GPU upload acknowledgement
+
+The optional next-frame prewarm now supplies a single-request atomic ticket.
+The render thread inserts an RHI GPU fence after the static upload (or
+after the earlier upload for a cache hit) and polls it when rendering makes
+progress. A successful poll acknowledges the ordered GPU work, not the
+display of a frame, physical residency or synchronized eye presentation.
+Cache rejection/eviction is reported separately. A queued warm request
+does not publish while its ticket is pending. After two seconds without
+acknowledgement playback stops and retains the previous frame. Rejected
+prewarm may use the ordinary submission path, which remains unverified.
+Cancellation drains the render command but does not wait on the GPU.
+No blocking GPU fence wait, device flush or busy polling is introduced.
+
+Single-GPU Windows/DX12 qualification is required. Native compile and
+runtime tests have not been run; a render-thread fence is still used for
+command lifetime independently of the GPU fence. Stereo activation and
+allocator-level retirement/residency remain separate work.
+Reference: Epic FRHIGPUFence::Poll documentation.
