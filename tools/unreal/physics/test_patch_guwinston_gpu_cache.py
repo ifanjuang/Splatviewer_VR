@@ -10,7 +10,7 @@ import patch_guwinston_radix as radix
 
 def fixture():
     return {
-        p.H:b"    /** Returns true if ValidProxies matches the current CachedProxySet and buffers are live. */\n",
+        p.H:b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);\n    /** Returns true if ValidProxies matches the current CachedProxySet and buffers are live. */\n",
         p.C:b"""#include "GaussianSplatCVars.h"
 void FGaussianSplatViewExtension::RebuildStaticBuffers(
     FRHICommandListImmediate& RHICmdList,
@@ -18,6 +18,21 @@ void FGaussianSplatViewExtension::RebuildStaticBuffers(
 {
     int32 TotalSplats = 0;
     int32 TotalChunks = 0;
+    auto UploadStaticBufferToPooled = [&](
+        TRefCountPtr<FRDGPooledBuffer>& InOutPooled)
+    {
+        // fixture
+    };
+
+    UploadStaticBufferToPooled(StaticPackedPositionPooled,fixture);
+    UploadStaticBufferToPooled(StaticPackedColorPooled,fixture);
+    UploadStaticBufferToPooled(StaticPackedRotationPooled,fixture);
+    UploadStaticBufferToPooled(StaticPackedScalePooled,fixture);
+    UploadStaticBufferToPooled(StaticChunkPositionMinPooled,fixture);
+    UploadStaticBufferToPooled(StaticChunkPositionMaxPooled,fixture);
+    UploadStaticBufferToPooled(StaticObjectIndexPooled,fixture);
+    UploadStaticBufferToPooled(StaticPackedSHDataPooled,fixture);
+    UploadStaticBufferToPooled(StaticSHCodebookPooled,fixture);
     CachedProxySet = ValidProxies;
     bCachedEnableHigherOrderSH = bEnableHigherOrderSH;
 }
@@ -56,6 +71,20 @@ class GpuCachePatchTests(unittest.TestCase):
         self.assertFalse(set(map(str,p.PIN)) & set(map(str,async_patch.PIN)))
         self.assertFalse(set(map(str,p.PIN)) & set(map(str,radix.PIN)))
 
+    def test_prewarm_uses_shared_uploader_without_active_state(self):
+        out=p.transform(fixture())
+        c=out[p.C]
+        warm=c.split(b"void FGaussianSplatViewExtension::WarmLabStaticCache(",1)[1].split(b"bool QueueGaussianSplatLabGpuWarm(",1)[0]
+        self.assertEqual(warm.count(b"LabUploadStaticBufferToPooled(RHICmdList,E."),9)
+        self.assertEqual(c.count(b"static void LabUploadStaticBufferToPooled("),1)
+        self.assertNotIn(b"auto UploadStaticBufferToPooled",c)
+        self.assertNotIn(b"CachedProxySet=",warm)
+        self.assertNotIn(b"StaticPackedPositionPooled=",warm)
+        self.assertIn(b"PruneLabStaticCache(Limit-E.Bytes);",warm)
+        self.assertIn(b"ObjectIndices.SetNumZeroed",warm)
+        self.assertIn(b"ENQUEUE_RENDER_COMMAND(GaussianSplatLabWarm)",c)
+        self.assertIn(b"QueueGaussianSplatLabGpuWarm",out[p.API])
+
     def test_fail_closed_and_require_async(self):
         sources=fixture()
         with tempfile.TemporaryDirectory() as tmp:
@@ -76,7 +105,7 @@ class GpuCachePatchTests(unittest.TestCase):
                     p.apply(root)
                 self.assertEqual((root/p.H).read_bytes(),sources[p.H])
                 (root/p.C).write_bytes(sources[p.C])
-                self.assertEqual(len(p.apply(root)),2)
+                self.assertEqual(len(p.apply(root)),3)
                 with self.assertRaises(ValueError):
                     p.apply(root)
 

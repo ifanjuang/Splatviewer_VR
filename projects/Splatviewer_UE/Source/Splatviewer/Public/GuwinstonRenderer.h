@@ -22,6 +22,7 @@ public:
  int64 GetPreparedCacheBytes() const;
  void SetPreparedCacheBudget(int64 Bytes);
  bool BeginPrepare(const FSplatLoadRequest& Request,FString& Error);
+ void WarmPendingGpu();
  EPreparedPoll PollPrepared(const FTransform& Placement,FString& Error);
  bool SetPlacement(const FTransform& Placement) override;
  bool GetActiveCenter(FVector& Center) const;
@@ -40,6 +41,7 @@ private:
  FBox LocalBounds=FBox(ForceInit);
  FRenderCommandFence ReleaseFence;
  FRenderCommandFence SubmissionFence;
+ FRenderCommandFence WarmFence;
  TArray<int32> DiagnosticPackedOwners;
  FGaussianBindingSimilarity DiagnosticSimilarity;
 };
