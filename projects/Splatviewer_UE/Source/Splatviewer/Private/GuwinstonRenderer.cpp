@@ -11,6 +11,8 @@
 #include "Async/Async.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/EngineVersion.h"
+#include "HAL/PlatformProcess.h"
 #if SPLATVIEWER_WITH_GUWINSTON
 #include "GaussianSplatActor.h"
 #include "GaussianSplatAsset.h"
@@ -305,8 +307,14 @@ bool FGuwinstonRenderer::BeginPrepare(const FSplatLoadRequest& Request,FString& 
  if (!Request.bSpeculative && FParse::Value(FCommandLine::Get(),TEXT("PlyDiskCacheMiB="),DiskMiB)) {
   DiskBudget=int64(FMath::Clamp(DiskMiB,0,32768))*1024*1024;
   // Bump this namespace for every incompatible parser/quantizer/codec change.
-  DiskRoot=FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(),
-   TEXT("SplatPreparedCache/guwinston-40e453e8bd6f058690e250c6d154237f80a5ed2b-v1-blake3-win64")));
+  FString CacheBase=FPaths::Combine(FPlatformProcess::UserSettingsDir(),TEXT("Splatviewer/SplatPreparedCache"));
+  FString Override;
+  if (FParse::Value(FCommandLine::Get(),TEXT("PlyDiskCacheDir="),Override) && !Override.IsEmpty() && !FPaths::IsRelative(Override))
+   CacheBase=Override;
+  const auto& Engine=FEngineVersion::Current();
+  const FString Namespace=FString::Printf(TEXT("guwinston-40e453e8bd6f058690e250c6d154237f80a5ed2b-v1-blake3-win64-ue%u.%u.%u-cl%u"),
+   uint32(Engine.GetMajor()),uint32(Engine.GetMinor()),uint32(Engine.GetPatch()),Engine.GetChangelist());
+  DiskRoot=FPaths::ConvertRelativePathToFull(FPaths::Combine(CacheBase,Namespace));
  }
 #endif
  AsyncState->Future=Async(EAsyncExecution::Thread,[Path,Size,Stamp,DiskRoot,DiskBudget]() {

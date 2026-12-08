@@ -2,8 +2,11 @@
 
 Opt in on a patched Win64 build: `-AsyncPly -PlyDiskCacheMiB=4096`.
 The cache is disabled by default; zero disables it. The budget is capped at
-32 GiB. Storage is under Saved/SplatPreparedCache in a pinned backend/schema
-namespace, not beside the source PLY. Rebuild the patched renderer via the
+32 GiB. Storage defaults to the OS user-settings directory under
+Splatviewer/SplatPreparedCache, outside the immutable packaged build.
+Use `-PlyDiskCacheDir="Q:/GS_Cache"` to select an absolute SSD directory.
+A pinned backend/schema/hash/engine-version namespace is appended; no files
+are written beside the source PLY. Rebuild the patched renderer via the
 existing preparation script; older patched builds safely omit the feature.
 
 RAM hits remain first. On a foreground RAM miss, the dedicated preparation
@@ -30,7 +33,7 @@ Per-process serialized disk access, bounded source (512 MiB) and payload
 (256 MiB), available RAM guard, private namespace, checksum, unique temporary
 file and final rename. LRU uses cache-file modification time. The budget
 applies to final entries on successful admission; a temporary file can exceed
-it by one entry. Cross-process quotas, crash orphan cleanup, current-engine
+it by one entry. Cross-process quotas, crash orphan cleanup, full engine-source
 ABI verification and stronger publisher authentication are not implemented.
 Uses UE Core FBlake3 rather than the platform SHA-256 fallback, which is not guaranteed on Win64. The build registry and physics sidecar SHA-256 contracts are unchanged.
 No cache file is authoritative; corrupted or missing entries fall back to PLY.

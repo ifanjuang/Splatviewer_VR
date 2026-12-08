@@ -29,4 +29,9 @@ This is a local single-user workflow, not a hostile filesystem security
 boundary. Future releases can add a signed release manifest and capability
 handshake before automatic activation.
 
+The experimental prepared disk cache can be declared with
+`--feature prepared_disk_cache` alongside `--feature async_ply`. Its
+default user-settings storage is external to registered builds; use an
+external absolute directory for any explicit override.
+
 CPU regression: test_renderer_version_store.py. No native build needed.

@@ -1,6 +1,7 @@
 #include "../SplatPreparedDiskCache.h"
 #if WITH_DEV_AUTOMATION_TESTS && PLATFORM_WINDOWS
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSplatDiskCacheTest,"Splatviewer.Streaming.PersistentCache",
  EAutomationTestFlags::EditorContext|EAutomationTestFlags::EngineFilter)
 bool FSplatDiskCacheTest::RunTest(const FString& Parameters) {
@@ -27,13 +28,21 @@ bool FSplatDiskCacheTest::RunTest(const FString& Parameters) {
  TestFalse(TEXT("Reject truncated entry"),FSplatPreparedDiskCache::Load(Root,KeyB,Budget,Out));
  TestTrue(TEXT("Regenerate corrupt entry"),FSplatPreparedDiskCache::Store(Root,KeyB,Budget,B));
  // Same length, deliberately corrupt the payload without changing the header.
- TUniquePtr<FArchive> RW(FM.CreateFileWriter(*File,FILEWRITE_Append));
- if (RW) {
-  RW->Seek(FSplatPreparedDiskCache::HeaderBytes);
-  uint8 Bad=9;
-  RW->Serialize(&Bad,1); RW->Close(); RW.Reset();
+ TArray<uint8> Altered;
+ if (TestTrue(TEXT("Read generated entry"),FFileHelper::LoadFileToArray(Altered,*File)) &&
+     TestEqual(TEXT("Expected envelope size"),int64(Altered.Num()),Budget)) {
+  Altered[FSplatPreparedDiskCache::HeaderBytes]^=1;
+  TestTrue(TEXT("Corrupt same-length payload"),FFileHelper::SaveArrayToFile(Altered,*File));
+  TestFalse(TEXT("Reject altered entry"),FSplatPreparedDiskCache::Load(Root,KeyB,Budget,Out));
  }
- TestFalse(TEXT("Reject altered entry"),FSplatPreparedDiskCache::Load(Root,KeyB,Budget,Out));
+ TArray<uint8> Source;
+ Source.SetNumUninitialized(1024*1024+31);
+ for (int32 I=0;I<Source.Num();++I) Source[I]=uint8(I%251);
+ const FString SourcePath=FPaths::Combine(Root,TEXT("source.ply"));
+ TestTrue(TEXT("Write source fixture"),FFileHelper::SaveArrayToFile(Source,*SourcePath));
+ TestEqual(TEXT("Streaming digest matches one-shot digest"),FSplatPreparedDiskCache::SourceKey(SourcePath,Source.Num()),
+  FSplatPreparedDiskCache::Digest(Source));
+ TestTrue(TEXT("Wrong source length rejected"),FSplatPreparedDiskCache::SourceKey(SourcePath,Source.Num()-1).IsEmpty());
  FM.DeleteDirectory(*Root,false,true);
  return true;
 }
@@ -60,6 +69,13 @@ bool FGuwinstonDiskCodecTest::RunTest(const FString& Parameters) {
   Bytes.Pop();
   TestFalse(TEXT("Reject truncated payload"),FGuwinstonPreparedDiskCodec::Decode(Bytes).IsValid());
  }
+ P.SHDegree=3; P.SHCoefficientsPerChannel=15; P.SHPackedWordsPerSplat=12;
+ P.PackedSHData.Init(0x12345678,12); P.SHCodebook.Init(0.25f,256);
+ TestTrue(TEXT("Encode SH3"),FGuwinstonPreparedDiskCodec::Encode(P,Bytes));
+ D=FGuwinstonPreparedDiskCodec::Decode(Bytes);
+ TestTrue(TEXT("SH3 and chunk metadata roundtrip"),D && D->PackedSHData==P.PackedSHData &&
+  D->SHCodebook==P.SHCodebook && D->ChunkPositionMins==P.ChunkPositionMins &&
+  D->ChunkPositionMaxs==P.ChunkPositionMaxs && D->BoundsMax==P.BoundsMax);
  P.SplatCount=3000001;
  TestFalse(TEXT("Reject excessive count"),FGuwinstonPreparedDiskCodec::Encode(P,Bytes));
  return true;
