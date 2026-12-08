@@ -22,9 +22,16 @@ OFFSETS=("SplatOffsets","ChunkOffsets","SHCodebookOffsets","SHWordOffsets")
 API_SOURCE=b"""#pragma once
 #include "CoreMinimal.h"
 struct FGaussianSplatCompressedData;
-// Returns true when a render command was queued, NOT when GPU-ready.
+enum class ELabGpuWarmState : uint8 { Pending, UploadComplete, Rejected };
+// Single-request acknowledgement, never a presentation or physical residency proof.
+struct FGaussianSplatLabWarmTicket {
+    TAtomic<ELabGpuWarmState> State{ELabGpuWarmState::Pending};
+};
+using FLabGpuWarmTicket = TSharedPtr<FGaussianSplatLabWarmTicket, ESPMode::ThreadSafe>;
+// Returns true only if a render command was queued.
 GAUSSIANSPLATTING_API bool QueueGaussianSplatLabGpuWarm(
-    const TSharedPtr<FGaussianSplatCompressedData>& Payload);
+    const TSharedPtr<FGaussianSplatCompressedData>& Payload,
+    const FLabGpuWarmTicket& Ticket);
 """
 
 def share_uploader(c):
@@ -46,7 +53,8 @@ def share_uploader(c):
 
 def transform(sources):
     h,c=sources[H],sources[C]
-    h=replace_once(h,b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);",b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);\n    void WarmLabStaticCache(FRHICommandListImmediate& RHICmdList,const TSharedPtr<FGaussianSplatCompressedData>& Data);")
+    h=replace_once(h,b"#pragma once",b'#pragma once\n#include "GaussianSplatLabGpuCache.h"')
+    h=replace_once(h,b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);",b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);\n    void WarmLabStaticCache(FRHICommandListImmediate& RHICmdList,const TSharedPtr<FGaussianSplatCompressedData>& Data,const FLabGpuWarmTicket& Ticket);")
     members="".join("        TRefCountPtr<FRDGPooledBuffer> "+n+";\n" for n in STREAMS)
     members+="".join("        int32 "+n+"=0;\n" for n in COUNTS)
     block="""
@@ -57,6 +65,18 @@ def transform(sources):
         TWeakPtr<FGaussianSplatCompressedData> Payload;
         bool bSH=false;
         uint64 Bytes=0;
+        FGPUFenceRHIRef UploadFence;
+        FLabGpuWarmTicket Ticket;
+        void RejectTicket() {
+            if (Ticket) Ticket->State.Store(ELabGpuWarmState::Rejected);
+            Ticket.Reset();
+        }
+        void PumpTicket() {
+            if (Ticket && UploadFence.IsValid() && UploadFence->Poll()) {
+                Ticket->State.Store(ELabGpuWarmState::UploadComplete);
+                UploadFence.SafeRelease();
+            }
+        }
 """+members+"""    };
     TArray<FLabStaticSnapshot> LabStaticLRU;
     void PruneLabStaticCache(uint64 Limit);
@@ -84,14 +104,19 @@ static uint64 LabStaticCacheLimit()
 void FGaussianSplatViewExtension::PruneLabStaticCache(uint64 Limit)
 {
     check(IsInRenderingThread());
-    LabStaticLRU.RemoveAll([](const FLabStaticSnapshot& E){return !E.Payload.IsValid();});
+    for (int32 I=LabStaticLRU.Num()-1;I>=0;--I) {
+        auto& E=LabStaticLRU[I];
+        if (!E.Payload.IsValid()) { E.RejectTicket(); LabStaticLRU.RemoveAt(I); }
+    }
     uint64 Bytes=0;
     for (const auto& E:LabStaticLRU) Bytes+=E.Bytes;
     while (!LabStaticLRU.IsEmpty() && (Bytes>Limit || LabStaticLRU.Num()>8))
     {
         Bytes-=LabStaticLRU[0].Bytes;
+        LabStaticLRU[0].RejectTicket();
         LabStaticLRU.RemoveAt(0);
     }
+    for (auto& E:LabStaticLRU) E.PumpTicket();
 }
 
 bool FGaussianSplatViewExtension::TryLabStaticCache(
@@ -127,7 +152,10 @@ void FGaussianSplatViewExtension::RememberLabStaticCache(
     const uint64 Bytes=22ull*CachedTotalSplats+32ull*CachedTotalChunks+
         4ull*CachedTotalSHWords+4ull*CachedTotalSHCodebookEntries;
     if (!Bytes || Bytes>Limit || !IsStaticCacheValid(Proxies)) return;
-    LabStaticLRU.RemoveAll([&](const FLabStaticSnapshot& E){return E.Payload.Pin()==Data && E.bSH==bSH;});
+    for (int32 I=LabStaticLRU.Num()-1;I>=0;--I)
+        if (LabStaticLRU[I].Payload.Pin()==Data && LabStaticLRU[I].bSH==bSH) {
+            LabStaticLRU[I].RejectTicket(); LabStaticLRU.RemoveAt(I);
+        }
     FLabStaticSnapshot E;
     E.Payload=Data;
     E.bSH=bSH;
@@ -149,13 +177,19 @@ void FGaussianSplatViewExtension::RememberLabStaticCache(
 // One immutable payload, no proxy/actor creation and no mutation of the
 // currently selected global buffers, offsets, sorter or view history.
 void FGaussianSplatViewExtension::WarmLabStaticCache(
-    FRHICommandListImmediate& RHICmdList,const TSharedPtr<FGaussianSplatCompressedData>& Data)
+    FRHICommandListImmediate& RHICmdList,const TSharedPtr<FGaussianSplatCompressedData>& Data,const FLabGpuWarmTicket& Ticket)
 {
     check(IsInRenderingThread());
     const uint64 Limit=LabStaticCacheLimit();
     PruneLabStaticCache(Limit);
+    if (!Ticket) return;
+    auto Reject=[&](){Ticket->State.Store(ELabGpuWarmState::Rejected);};
     if (!Limit || !Data || !Data->bLabImmutablePreparedPayload || !Data->IsValid() ||
-        Data->SplatCount>3000000 || GMaxRHIFeatureLevel<ERHIFeatureLevel::SM5) return;
+        Data->SplatCount>3000000 || GMaxRHIFeatureLevel<ERHIFeatureLevel::SM5) { Reject(); return; }
+    // A real RHI fence is written after the static upload commands. Never wait
+    // on the render thread; poll only when rendering makes progress.
+    auto Fence=RHICreateGPUFence(FName(TEXT("SplatLabStaticUpload")));
+    if (!Fence.IsValid()) { Reject(); return; }
     const bool bSH=GaussianSplatCVars::GetEnableHigherOrderSHOnRenderThread()!=0;
     for (int32 I=0;I<LabStaticLRU.Num();++I)
     {
@@ -163,6 +197,10 @@ void FGaussianSplatViewExtension::WarmLabStaticCache(
         {
             FLabStaticSnapshot E=MoveTemp(LabStaticLRU[I]);
             LabStaticLRU.RemoveAt(I);
+            E.RejectTicket();
+            E.UploadFence=Fence;
+            E.Ticket=Ticket;
+            RHICmdList.WriteGPUFence(E.UploadFence);
             LabStaticLRU.Add(MoveTemp(E));
             return;
         }
@@ -175,10 +213,10 @@ void FGaussianSplatViewExtension::WarmLabStaticCache(
     E.TotalSHWords=bSH?Data->PackedSHData.Num():0;
     E.TotalSHCodebookEntries=bSH?Data->SHCodebook.Num():0; // match the upstream merged counts
     E.Bytes=22ull*E.TotalSplats+32ull*E.TotalChunks+4ull*E.TotalSHWords+4ull*E.TotalSHCodebookEntries;
-    if (!E.Bytes || E.Bytes>Limit) return;
+    if (!E.Bytes || E.Bytes>Limit) { Reject(); return; }
     PruneLabStaticCache(Limit-E.Bytes);
     // Eight retained entries maximum including this candidate.
-    while (LabStaticLRU.Num()>=8) LabStaticLRU.RemoveAt(0);
+    while (LabStaticLRU.Num()>=8) { LabStaticLRU[0].RejectTicket(); LabStaticLRU.RemoveAt(0); }
     TArray<uint32> ObjectIndices;
     ObjectIndices.SetNumZeroed(E.TotalSplats);
     LabUploadStaticBufferToPooled(RHICmdList,E.PackedPosition,
@@ -211,23 +249,26 @@ void FGaussianSplatViewExtension::WarmLabStaticCache(
             sizeof(float),E.TotalSHCodebookEntries,Data->SHCodebook.GetData(),
             E.TotalSHCodebookEntries*sizeof(float),TEXT("GS_WarmSHCodebook"),true);
     }
+    E.UploadFence=Fence;
+    E.Ticket=Ticket;
+    RHICmdList.WriteGPUFence(E.UploadFence);
     LabStaticLRU.Add(MoveTemp(E));
     PruneLabStaticCache(Limit);
 }
 
-bool QueueGaussianSplatLabGpuWarm(const TSharedPtr<FGaussianSplatCompressedData>& Payload)
+bool QueueGaussianSplatLabGpuWarm(const TSharedPtr<FGaussianSplatCompressedData>& Payload,const FLabGpuWarmTicket& Ticket)
 {
     check(IsInGameThread());
-    if (!Payload || !Payload->bLabImmutablePreparedPayload ||
+    if (!Ticket || !Payload || !Payload->bLabImmutablePreparedPayload ||
         CVarLabStaticCacheMiB.GetValueOnGameThread()<=0) return false;
     // Capture the singleton on the game thread; never read Instance while it
     // is being replaced/destroyed on that thread.
     auto Extension=FGaussianSplatViewExtension::Get();
     if (!Extension) return false;
     ENQUEUE_RENDER_COMMAND(GaussianSplatLabWarm)(
-        [Payload,Extension](FRHICommandListImmediate& RHICmdList)
+        [Payload,Extension,Ticket](FRHICommandListImmediate& RHICmdList)
         {
-            Extension->WarmLabStaticCache(RHICmdList,Payload);
+            Extension->WarmLabStaticCache(RHICmdList,Payload,Ticket);
         });
     return true;
 }
