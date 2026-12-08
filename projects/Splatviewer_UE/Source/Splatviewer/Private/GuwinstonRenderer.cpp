@@ -1,4 +1,5 @@
 #include "GuwinstonRenderer.h"
+#include "SplatSourceSha256.h"
 #include "Engine/World.h"
 #include "GameFramework/Actor.h"
 #include "Misc/Paths.h"
@@ -142,15 +143,11 @@ bool FGuwinstonRenderer::BeginLoad(const FSplatLoadRequest& Request) {
  int64 VerifiedSize=-1;
  FDateTime VerifiedTime;
  if (!Request.BindingPhysicsPath.IsEmpty()) {
-  // Diagnostic import only. Release the temporary PLY bytes before the
-  // upstream loader allocates its streams. Larger assets remain static.
+  // SHA-256 must match the physics manifest. The generic Unreal platform
+  // fallback can assert on Win64; use the OS provider and bounded streaming.
   const int64 Size=IFileManager::Get().FileSize(*Request.AbsolutePath);
   const FDateTime Time=IFileManager::Get().GetTimeStamp(*Request.AbsolutePath);
-  TArray<uint8> Bytes;
-  FSHA256Signature Signature{};
-  if (Size>0 && Size<MAX_int32 && FFileHelper::LoadFileToArray(Bytes,*Request.AbsolutePath)
-      && Bytes.Num()==Size && FPlatformMisc::GetSHA256Signature(Bytes.GetData(),static_cast<uint32>(Bytes.Num()),Signature)) {
-   VerifiedSha=Signature.ToString();
+  if (SplatSourceSha256(Request.AbsolutePath,Size,VerifiedSha)) {
    VerifiedSize=Size; VerifiedTime=Time;
    Asset->EnableLabSourceMapping(true);
   } else {
