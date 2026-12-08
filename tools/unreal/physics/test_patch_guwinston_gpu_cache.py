@@ -10,7 +10,7 @@ import patch_guwinston_radix as radix
 
 def fixture():
     return {
-        p.H:b"    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);\n    /** Returns true if ValidProxies matches the current CachedProxySet and buffers are live. */\n",
+        p.H:b"#pragma once\n    void UnregisterProxy(const FGaussianSplatSceneProxy* Proxy);\n    /** Returns true if ValidProxies matches the current CachedProxySet and buffers are live. */\n",
         p.C:b"""#include "GaussianSplatCVars.h"
 void FGaussianSplatViewExtension::RebuildStaticBuffers(
     FRHICommandListImmediate& RHICmdList,
@@ -84,6 +84,22 @@ class GpuCachePatchTests(unittest.TestCase):
         self.assertIn(b"ObjectIndices.SetNumZeroed",warm)
         self.assertIn(b"ENQUEUE_RENDER_COMMAND(GaussianSplatLabWarm)",c)
         self.assertIn(b"QueueGaussianSplatLabGpuWarm",out[p.API])
+
+    def test_gpu_fence_acknowledgement_is_not_command_submission(self):
+        out=p.transform(fixture())
+        h,c,api=out[p.H],out[p.C],out[p.API]
+        self.assertIn(b"FGPUFenceRHIRef UploadFence;",h)
+        self.assertIn(b"UploadFence->Poll()",h)
+        self.assertIn(b"Ticket->State.Store(ELabGpuWarmState::UploadComplete)",h)
+        self.assertIn(b"Ticket->State.Store(ELabGpuWarmState::Rejected)",h)
+        self.assertIn(b"TAtomic<ELabGpuWarmState>",api)
+        self.assertIn(b"RHICreateGPUFence",c)
+        self.assertEqual(c.count(b"RHICmdList.WriteGPUFence(E.UploadFence)"),2)
+        self.assertIn(b"E.PumpTicket();",c)
+        self.assertIn(b"E.RejectTicket(); LabStaticLRU.RemoveAt(I);",c)
+        self.assertIn(b"[Payload,Extension,Ticket]",c)
+        self.assertNotIn(b"UploadFence->Wait",h+c)
+        self.assertNotIn(b"FlushRenderingCommands",h+c)
 
     def test_fail_closed_and_require_async(self):
         sources=fixture()
